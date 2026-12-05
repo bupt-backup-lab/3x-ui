@@ -183,7 +183,7 @@ write_default_env_if_missing() {
     script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   fi
 
-  if [[ -n "$script_dir" && -f "${script_dir}/deploy/monitor.env.example" ]]; then
+  if [[ -n "$script_dir" && -d "${script_dir}/.git" && -f "${script_dir}/deploy/monitor.env.example" ]]; then
     cp "${script_dir}/deploy/monitor.env.example" "$ENV_FILE"
   elif [[ -n "$REPO" ]]; then
     curl -fsSL "https://github.com/${REPO}/releases/download/${TAG}/monitor.env.example" -o "$ENV_FILE" || true

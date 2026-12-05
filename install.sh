@@ -3,8 +3,8 @@ set -euo pipefail
 
 # xui-monitor 管理脚本（支持一键安装 / 升级 / 卸载 / 查看状态与完整日志）
 # 用法示例：
-#   bash install.sh install --repo OWNER/REPO
-#   bash install.sh update  --repo OWNER/REPO
+#   bash install.sh install
+#   bash install.sh update
 #   bash install.sh uninstall [--purge]
 #   bash install.sh status | logs | restart
 
@@ -17,11 +17,20 @@ LOG_FILE="${LOG_DIR}/monitor.log"
 SERVICE_PATH="/etc/systemd/system/xui-monitor.service"
 
 ACTION="install"
-REPO="${XUI_MONITOR_REPO:-}"
+DEFAULT_REPO="bupt-backup-lab/3x-ui"
+REPO="${XUI_MONITOR_REPO:-${DEFAULT_REPO}}"
 TAG="${XUI_MONITOR_TAG:-xui-monitor-latest}"
 LOCAL_BIN=""
 PURGE="false"
 SHOW_FILE_LOG="false"
+TMP_WORK_DIR=""
+
+cleanup_tmp() {
+  if [[ -n "${TMP_WORK_DIR:-}" && -d "${TMP_WORK_DIR:-}" ]]; then
+    rm -rf "${TMP_WORK_DIR}"
+  fi
+}
+trap cleanup_tmp EXIT
 
 info()  { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
 ok()    { printf '\033[1;32m[OK]\033[0m %s\n' "$*"; }
@@ -41,7 +50,7 @@ xui-monitor 安装与管理脚本
   restart            重启 xui-monitor 服务
 
 选项:
-  --repo OWNER/REPO  GitHub 仓库（如 yourname/3x-ui；也可用环境变量 XUI_MONITOR_REPO）
+  --repo OWNER/REPO  GitHub 仓库（默认: bupt-backup-lab/3x-ui；也可用环境变量 XUI_MONITOR_REPO）
   --tag TAG          Release 标签（默认: xui-monitor-latest）
   --local-bin PATH   使用本地已下载/编译的二进制（离线安装/升级）
   --purge            与 uninstall 联用，同时删除配置、SQLite 数据库和日志文件
@@ -126,8 +135,8 @@ download_binary() {
   local arch asset base_url tmpdir
   arch="$(detect_arch)"
   asset="xui-monitor-linux-${arch}"
-  tmpdir="$(mktemp -d)"
-  trap 'rm -rf "$tmpdir"' RETURN
+  TMP_WORK_DIR="$(mktemp -d)"
+  tmpdir="$TMP_WORK_DIR"
 
   if [[ -n "$LOCAL_BIN" ]]; then
     [[ -f "$LOCAL_BIN" ]] || err "找不到本地二进制文件: $LOCAL_BIN"
@@ -155,6 +164,8 @@ download_binary() {
   fi
 
   install -m 0755 "${tmpdir}/${asset}" "$BIN_PATH"
+  rm -rf "$tmpdir"
+  TMP_WORK_DIR=""
   ok "已安装二进制至 ${BIN_PATH}"
 }
 
@@ -184,6 +195,7 @@ write_default_env_if_missing() {
 MONITOR_LISTEN=127.0.0.1:8090
 MONITOR_BASE_PATH=/your_secret_monitor_path
 MONITOR_PASSWORD=请修改为强密码
+# 建议留空（监控页面同域名反代及油猴 GM_xmlhttpRequest 均无需设置）
 MONITOR_CORS_ORIGINS=
 
 XUI_PANEL_URL=http://127.0.0.1:2053/your_3xui_base_path

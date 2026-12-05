@@ -68,15 +68,12 @@ services:
 
 ## 部署方式一：使用一键安装 / 管理脚本（推荐）
 
-仓库根目录提供了 [`install.sh`](install.sh)，支持一键安装、**无损升级（保留配置、SQLite 数据库与历史日志）**、卸载（默认保留数据，支持 `--purge` 彻底清理）及日志查看。
-
-> 将下方的 `OWNER/REPO` 替换为你存放 `xui-monitor` Release 的 GitHub 仓库（例如 `yourname/3x-ui`）。
+仓库根目录提供了 [`install.sh`](install.sh)，支持一键安装、**无损升级（保留配置、SQLite 数据库与历史日志）**、卸载（默认保留数据，支持 `--purge` 彻底清理）及日志查看（默认指向 `bupt-backup-lab/3x-ui` 仓库 Release；如为自行 Fork 的仓库可加 `--repo 你的用户名/仓库名`）。
 
 ### 安装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/install.sh | \
-  sudo bash -s -- install --repo OWNER/REPO
+curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | sudo bash
 ```
 
 安装完成后编辑配置文件并重启生效：
@@ -90,8 +87,8 @@ sudo systemctl restart xui-monitor
 
 ```bash
 # 仅升级二进制并重启（完整保留 /etc/xui-monitor/monitor.env、monitor.db 与历史日志）
-curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/install.sh | \
-  sudo bash -s -- update --repo OWNER/REPO
+curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | \
+  sudo bash -s -- update
 
 # 查看运行状态及数据库/日志大小
 sudo bash /path/to/install.sh status
@@ -120,7 +117,7 @@ sudo bash /path/to/install.sh uninstall --purge
 ```bash
 # 根据 CPU 架构选择 amd64 或 arm64
 ARCH="amd64"   # ARM64 服务器请改为 "arm64"
-REPO="OWNER/REPO"
+REPO="bupt-backup-lab/3x-ui"
 TAG="xui-monitor-latest"
 
 sudo mkdir -p /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
@@ -139,7 +136,7 @@ sudo install -m 0755 "xui-monitor-linux-${ARCH}" /usr/local/bin/xui-monitor
 ### 2. 创建环境配置文件
 
 ```bash
-sudo curl -fsSL "https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/deploy/monitor.env.example" \
+sudo curl -fsSL "https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/deploy/monitor.env.example" \
   -o /etc/xui-monitor/monitor.env
 sudo chmod 600 /etc/xui-monitor/monitor.env
 sudo nano /etc/xui-monitor/monitor.env
@@ -152,7 +149,7 @@ sudo nano /etc/xui-monitor/monitor.env
 ### 3. 安装并启动 systemd 服务
 
 ```bash
-sudo curl -fsSL "https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/deploy/xui-monitor.service" \
+sudo curl -fsSL "https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/deploy/xui-monitor.service" \
   -o /etc/systemd/system/xui-monitor.service
 
 sudo systemctl daemon-reload
@@ -249,7 +246,7 @@ sudo nginx -t && sudo systemctl reload nginx
 | `MONITOR_LISTEN` | `127.0.0.1:8090` | HTTP 监听地址 |
 | `MONITOR_BASE_PATH` | `""` | 反向代理子路径前缀（如 `/your_secret_monitor_path`） |
 | `MONITOR_PASSWORD` / `MONITOR_TOKEN` | `""` | 监控面板与 API 鉴权密码 |
-| `MONITOR_CORS_ORIGINS` | `""` | 允许跨域的 Origin 列表（逗号分隔） |
+| `MONITOR_CORS_ORIGINS` | `""` | **通常留空即可**（仅非油猴 `GM_xmlhttpRequest` 且跨域调用的普通网页才需填 Origin，逗号分隔） |
 | `XUI_PANEL_URL` | **必填** | 3x-ui 面板访问地址（含自身根路径） |
 | `XUI_API_TOKEN` | **必填** | 3x-ui 后台生成的 API Token |
 | `XUI_INSECURE_TLS` | `false` | 若 `XUI_PANEL_URL` 为自签名 HTTPS 则设为 `true` |

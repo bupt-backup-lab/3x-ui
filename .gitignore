@@ -1,0 +1,7 @@
+dist/
+*.db
+*.db-wal
+*.db-shm
+monitor.env
+xui-monitor
+xui-monitor-*

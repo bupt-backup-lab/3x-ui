@@ -17,10 +17,13 @@
 ### 1. 在 3x-ui 面板做好两项配置
 1. **签发 API Token**：面板设置 → API Tokens → 创建一个作用域为 `admin` 的 Token。
 2. **开启 Xray 访问日志与域名嗅探**（用于记录访问域名；若不需要域名记录可跳过）：
-   * **方式 A（推荐，无需改容器挂载）**：进入 **Xray 配置 → 高级配置**（JSON 编辑器，因「基础配置」里的下拉框仅提供 `none` 和 `./access.log` 两个固定选项），找到 `"log"` 块，将 `"access": "none"` 修改为：
-     `"/etc/x-ui/xray-access.log"`
-     （该目录对应你在 Podman 中挂载到 `/etc/x-ui` 的宿主机目录，**无需修改或重建容器**；改完点击左上角 **「保存」** 并重启 Xray）。
-   * **方式 B（使用基础配置下拉框）**：在 **Xray 配置 → 基础配置 → 日志 → 访问日志** 选择 `./access.log`（容器内工作目录为 `/app`，即 `/app/access.log`），并在 Podman Compose `volumes` 中提前创建空文件并挂载 `- /path/to/xray-access.log:/app/access.log:Z`。
+   * 进入 **Xray 配置 → 基础配置 → 日志**，将 **「访问日志」** 下拉改为 `./access.log`（或保持已在高级配置里填写的文件名），点击 **「保存」**。
+   * **重要说明**：`3x-ui` 后端（`resolveXrayLogPaths`）会强制把访问日志收拢到容器内的日志目录 `XUI_LOG_FOLDER`（默认是 **`/var/log/x-ui/`**，因此 `./access.log` 实际会写入 `/var/log/x-ui/access.log`）。请在 Podman Compose 中额外挂载该日志目录（或在环境变量里把 `XUI_LOG_FOLDER` 指到已挂载目录）：
+     ```yaml
+     volumes:
+       - /path/to/3xui/db:/etc/x-ui:Z
+       - /path/to/3xui/logs:/var/log/x-ui:Z
+     ```
    * 进入 **入站**，编辑你的入站配置，确认 **Sniffing（流量探测）** 已开启（否则日志中只会记录目标 IP 而非域名）。
 
 ### 2. 下载或编译二进制放到宿主机

@@ -113,7 +113,15 @@ func NewXUIClient(baseURL, token string, insecureTLS bool) *XUIClient {
 }
 
 func (c *XUIClient) getJSON(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	return c.doJSON(ctx, http.MethodGet, path, out)
+}
+
+func (c *XUIClient) postJSON(ctx context.Context, path string, out any) error {
+	return c.doJSON(ctx, http.MethodPost, path, out)
+}
+
+func (c *XUIClient) doJSON(ctx context.Context, method, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
 	if err != nil {
 		return err
 	}
@@ -148,6 +156,20 @@ func (c *XUIClient) getJSON(ctx context.Context, path string, out any) error {
 		return fmt.Errorf("decode %s obj: %w", path, err)
 	}
 	return nil
+}
+
+// FetchOnlineClients calls POST /panel/api/clients/onlines (the same endpoint the 3x-ui UI uses).
+func (c *XUIClient) FetchOnlineClients(ctx context.Context) ([]string, error) {
+	var emails []string
+	err := c.postJSON(ctx, "/panel/api/clients/onlines", &emails)
+	if err == nil {
+		return emails, nil
+	}
+	var fallback []string
+	if err2 := c.postJSON(ctx, "/panel/api/inbounds/onlines", &fallback); err2 == nil {
+		return fallback, nil
+	}
+	return nil, err
 }
 
 func (c *XUIClient) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot, error) {

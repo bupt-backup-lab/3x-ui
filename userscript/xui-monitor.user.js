@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         3x-ui 历史流量统计 & 监控增强
 // @namespace    https://github.com/MHSanaei/3x-ui
-// @version      2.0.0
-// @description  整合 3x-ui 原生历史流量(usageHistory)与已用流量迁移设置 + xui-monitor 实时监控(今日流量/24h速率曲线/历史IP归属地/访问域名)，不破坏原生 AntD 表格排版
+// @version      2.1.0
+// @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(速率曲线/历史IP归属地/访问域名)，支持暗色模式且绝不修改原页面表格排版
 // @match        *://*/*/panel/*
 // @match        *://*/panel/*
 // @grant        GM_xmlhttpRequest
@@ -18,7 +18,6 @@
 
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   const isPanelPage =
-    typeof document.querySelector('meta[name="base-path"]') !== 'undefined' &&
     Boolean(document.querySelector('meta[name="base-path"]')) &&
     (typeof pageWin.X_UI_CUR_VER === 'string' || /\/panel\b/.test(location.pathname));
   if (!isPanelPage) return;
@@ -29,16 +28,15 @@
   const KEY_URL = 'xui_monitor_url';
   const KEY_TOKEN = 'xui_monitor_token';
   const KEY_ALIASES = 'xui_monitor_aliases_v1';
+  const KEY_THEME = 'xui_monitor_us_theme'; // 'auto' | 'dark' | 'light'
 
   const CONCURRENCY = 6;
   const UNIT_MULTIPLIER = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 };
 
   let cachedCsrfToken = null;
-  let knownEmails = new Set();
-  let batchSummary = {}; // email -> { online, todayUp, todayDown, totalUp, totalDown, ipCount, domainCount }
+  let batchSummary = {};
   let rows = [];
   let controller = null;
-  let injectTimer = null;
 
   function storeGet(key, fallback = '') {
     try {
@@ -127,12 +125,36 @@
     return String(ts).replace('T', ' ').slice(0, 19);
   }
 
-  function detectDarkTheme() {
-    return (
+  function detectPanelDark() {
+    if (
       document.documentElement.classList.contains('dark') ||
       document.body.classList.contains('dark') ||
-      Boolean(document.querySelector('.is-dark'))
-    );
+      document.documentElement.getAttribute('data-theme') === 'dark' ||
+      document.body.getAttribute('data-theme') === 'dark' ||
+      Boolean(document.querySelector('.is-dark, [data-prefers-color="dark"]'))
+    ) {
+      return true;
+    }
+    // Check computed background color of AntD layout / body
+    try {
+      for (const el of [document.querySelector('.ant-layout'), document.body]) {
+        if (!el) continue;
+        const bg = getComputedStyle(el).backgroundColor;
+        const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+        if (m && bg !== 'rgba(0, 0, 0, 0)') {
+          const lum = (0.299 * +m[1] + 0.587 * +m[2] + 0.114 * +m[3]) / 255;
+          if (lum < 0.45) return true;
+        }
+      }
+    } catch {}
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  function resolveIsDark() {
+    const pref = storeGet(KEY_THEME, 'auto');
+    if (pref === 'dark') return true;
+    if (pref === 'light') return false;
+    return detectPanelDark();
   }
 
   function showToast(msg) {
@@ -228,7 +250,7 @@
     return json;
   }
 
-  // ---- External xui-monitor API via GM_xmlhttpRequest (bypasses CORS/CSP cleanly) ----
+  // ---- External xui-monitor API via GM_xmlhttpRequest ----
   function gmRequest(method, url, headers = {}, data = null) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest === 'function') {
@@ -291,49 +313,12 @@
     return results;
   }
 
-  // ---- Styles ----
+  // ---- Styles (strictly scoped to #xm-* modal & FAB, zero leakage to 3x-ui page) ----
   function injectStyles() {
     if (document.getElementById('xm-style')) return;
     const style = document.createElement('style');
     style.id = 'xm-style';
     style.textContent = `
-      /* Inline table cell enhancements: strictly single-line, zero checkbox interference */
-      .xm-inline-wrap {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        margin-left: 6px;
-        vertical-align: middle;
-        white-space: nowrap;
-      }
-      .xm-row-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-        padding: 1px 6px;
-        border-radius: 999px;
-        border: 1px solid rgba(22, 119, 255, 0.35);
-        background: rgba(22, 119, 255, 0.08);
-        color: #1677ff;
-        font-size: 11px;
-        line-height: 1.45;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: all .15s;
-      }
-      .xm-row-btn:hover {
-        background: #1677ff;
-        color: #fff;
-        border-color: #1677ff;
-      }
-      .xm-row-chip {
-        font-size: 11px;
-        color: #64748b;
-        font-variant-numeric: tabular-nums;
-      }
-      .dark .xm-row-chip { color: #94a3b8; }
-
-      /* Single unified bottom-right FAB */
       #xm-fab {
         position: fixed;
         right: 20px;
@@ -341,13 +326,13 @@
         z-index: 9990;
         padding: 10px 16px;
         border-radius: 999px;
-        border: 1px solid rgba(255,255,255,0.2);
+        border: 1px solid rgba(255,255,255,0.22);
         background: #1677ff;
         color: #fff;
         font-size: 13px;
         font-weight: 600;
         cursor: pointer;
-        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
         transition: transform .15s ease, background .15s ease;
       }
       #xm-fab:hover { background: #4096ff; transform: translateY(-1px); }
@@ -355,7 +340,7 @@
       #xm-backdrop, #xm-edit-backdrop {
         position: fixed;
         inset: 0;
-        background: rgba(2, 6, 23, 0.58);
+        background: rgba(2, 6, 23, 0.62);
         display: none;
         align-items: center;
         justify-content: center;
@@ -368,12 +353,18 @@
       #xm-backdrop.open, #xm-edit-backdrop.open { display: flex; }
 
       #xm-modal, #xm-edit-modal {
+        --xm-bg: #ffffff;
+        --xm-bg-2: #f8fafc;
+        --xm-border: #e2e8f0;
+        --xm-text: #0f172a;
+        --xm-muted: #64748b;
+        --xm-accent: #1677ff;
         box-sizing: border-box;
-        background: #ffffff;
-        color: #0f172a;
+        background: var(--xm-bg);
+        color: var(--xm-text);
         border-radius: 14px;
-        border: 1px solid #e2e8f0;
-        box-shadow: 0 22px 55px rgba(0, 0, 0, 0.35);
+        border: 1px solid var(--xm-border);
+        box-shadow: 0 22px 55px rgba(0, 0, 0, 0.40);
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -383,14 +374,18 @@
       #xm-edit-modal { width: min(450px, 95vw); max-height: 90vh; }
       #xm-modal *, #xm-edit-modal * { box-sizing: border-box; }
       #xm-modal.dark, #xm-edit-modal.dark {
-        background: #0f172a;
-        color: #f1f5f9;
-        border-color: #24324d;
+        --xm-bg: #0f172a;
+        --xm-bg-2: #162033;
+        --xm-border: #26354d;
+        --xm-text: #f1f5f9;
+        --xm-muted: #94a3b8;
+        --xm-accent: #38bdf8;
+        color-scheme: dark;
       }
 
       /* Domain text must NEVER turn dark blue */
       .xm-domain-text, .xm-domain-text a {
-        color: inherit !important;
+        color: var(--xm-text) !important;
         text-decoration: none !important;
         border: none !important;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -403,39 +398,41 @@
       .xm-header {
         display: flex; align-items: center; justify-content: space-between;
         gap: 10px; padding: 12px 16px;
-        border-bottom: 1px solid rgba(128,128,128,0.2);
+        background: var(--xm-bg-2);
+        border-bottom: 1px solid var(--xm-border);
+        flex-wrap: wrap;
       }
       .xm-tabs {
         display: flex; gap: 6px; padding: 0 16px;
-        border-bottom: 1px solid rgba(128,128,128,0.2);
+        background: var(--xm-bg-2);
+        border-bottom: 1px solid var(--xm-border);
         overflow-x: auto;
       }
       .xm-tab {
         padding: 9px 12px; border: none; border-bottom: 2px solid transparent;
-        background: transparent; color: #64748b; font-size: 13px; font-weight: 600;
+        background: transparent; color: var(--xm-muted); font-size: 13px; font-weight: 600;
         cursor: pointer; white-space: nowrap;
       }
-      .dark .xm-tab { color: #94a3b8; }
-      .xm-tab.active { color: #1677ff; border-bottom-color: #1677ff; }
-      .dark .xm-tab.active { color: #38bdf8; border-bottom-color: #38bdf8; }
+      .xm-tab.active { color: var(--xm-accent); border-bottom-color: var(--xm-accent); }
 
-      .xm-body { flex: 1; overflow-y: auto; padding: 14px 16px; }
+      .xm-body { flex: 1; overflow-y: auto; padding: 14px 16px; background: var(--xm-bg); }
 
       .xm-btn {
-        padding: 6px 11px; border-radius: 7px; border: 1px solid rgba(128,128,128,0.35);
-        background: transparent; color: inherit; font-size: 12.5px; cursor: pointer;
+        padding: 6px 11px; border-radius: 7px; border: 1px solid var(--xm-border);
+        background: var(--xm-bg-2); color: var(--xm-text); font-size: 12.5px; cursor: pointer;
         white-space: nowrap;
       }
-      .xm-btn:hover { border-color: #1677ff; }
+      .xm-btn:hover { border-color: var(--xm-accent); }
       .xm-btn.sm { padding: 3px 8px; font-size: 12px; border-radius: 6px; }
       .xm-btn.primary { background: #1677ff; border-color: #1677ff; color: #fff; font-weight: 600; }
       .xm-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
       .xm-input, .xm-select {
-        padding: 6px 10px; border-radius: 7px; border: 1px solid rgba(128,128,128,0.35);
-        background: transparent; color: inherit; font-size: 12.5px; outline: none;
+        padding: 6px 10px; border-radius: 7px; border: 1px solid var(--xm-border);
+        background: var(--xm-bg-2); color: var(--xm-text); font-size: 12.5px; outline: none;
       }
-      .dark .xm-select option { background: #0f172a; color: #f1f5f9; }
+      .xm-input:focus, .xm-select:focus { border-color: var(--xm-accent); }
+      .xm-select option { background: var(--xm-bg); color: var(--xm-text); }
 
       .xm-toolbar {
         display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
@@ -444,7 +441,7 @@
       .xm-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
       .xm-pill {
         padding: 3px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
-        border: 1px solid rgba(128,128,128,0.3); background: transparent; color: inherit;
+        border: 1px solid var(--xm-border); background: var(--xm-bg-2); color: var(--xm-text);
       }
       .xm-pill.active { background: #1677ff; color: #fff; border-color: #1677ff; }
 
@@ -453,43 +450,44 @@
         gap: 8px; margin-bottom: 12px;
       }
       .xm-kpi {
-        padding: 9px 12px; border-radius: 9px; border: 1px solid rgba(128,128,128,0.2);
-        background: rgba(128,128,128,0.05);
+        padding: 9px 12px; border-radius: 9px; border: 1px solid var(--xm-border);
+        background: var(--xm-bg-2);
       }
-      .xm-kpi-label { font-size: 11.5px; opacity: 0.72; }
+      .xm-kpi-label { font-size: 11.5px; color: var(--xm-muted); }
       .xm-kpi-val { font-size: 16px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
 
-      .xm-table-wrap { overflow-x: auto; border: 1px solid rgba(128,128,128,0.18); border-radius: 10px; }
+      .xm-table-wrap { overflow-x: auto; border: 1px solid var(--xm-border); border-radius: 10px; }
       .xm-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
       .xm-table th, .xm-table td {
-        padding: 9px 10px; border-bottom: 1px solid rgba(128,128,128,0.16);
-        text-align: left; vertical-align: middle;
+        padding: 9px 10px; border-bottom: 1px solid var(--xm-border);
+        text-align: left; vertical-align: middle; color: var(--xm-text);
       }
       .xm-table th {
-        background: rgba(128,128,128,0.07); font-weight: 600; white-space: nowrap; cursor: pointer;
+        background: var(--xm-bg-2); color: var(--xm-muted); font-weight: 600; white-space: nowrap;
       }
-      .xm-table tr:hover td { background: rgba(128,128,128,0.05); }
+      .xm-table tr:hover td { background: var(--xm-bg-2); }
       .xm-num { font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
       .xm-tag {
         display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px;
-        border: 1px solid rgba(128,128,128,0.3);
+        border: 1px solid var(--xm-border); color: var(--xm-text); background: var(--xm-bg-2);
       }
-      .xm-tag.ok { color: #059669; border-color: rgba(5,150,105,0.4); background: rgba(5,150,105,0.1); }
-      .xm-tag.off { color: #dc2626; border-color: rgba(220,38,38,0.4); background: rgba(220,38,38,0.1); }
-      .dark .xm-tag.ok { color: #34d399; }
-      .dark .xm-tag.off { color: #f87171; }
+      .xm-tag.ok { color: #059669; border-color: rgba(5,150,105,0.4); background: rgba(5,150,105,0.12); }
+      .xm-tag.off { color: #dc2626; border-color: rgba(220,38,38,0.4); background: rgba(220,38,38,0.12); }
+      #xm-modal.dark .xm-tag.ok { color: #34d399; }
+      #xm-modal.dark .xm-tag.off { color: #f87171; }
 
       .xm-cards { display: none; flex-direction: column; gap: 10px; }
       .xm-card {
-        border: 1px solid rgba(128,128,128,0.24); border-radius: 10px; padding: 11px;
-        background: rgba(128,128,128,0.04);
+        border: 1px solid var(--xm-border); border-radius: 10px; padding: 11px;
+        background: var(--xm-bg-2);
       }
       @media (max-width: 780px) {
         #xm-backdrop { padding: 0; align-items: flex-end; }
-        #xm-modal { width: 100vw; max-height: 93vh; border-radius: 16px 16px 0 0; }
+        #xm-modal { width: 100vw; max-height: 92vh; border-radius: 16px 16px 0 0; }
         .xm-desktop-only { display: none; }
         .xm-cards { display: flex; }
+        #xm-fab { right: 14px; bottom: 14px; padding: 8px 14px; font-size: 12.5px; }
       }
 
       .xm-speed-wrap { height: 190px; width: 100%; margin: 8px 0 12px; }
@@ -506,94 +504,7 @@
     document.head.appendChild(style);
   }
 
-  // ---- Safe Inline Button Injection (Never touches checkbox col or measure row) ----
-  async function syncLightSummaryForInline() {
-    try {
-      const base = getBasePrefix();
-      const clients = await panelFetchJson(`${base}/panel/api/clients/list`);
-      if (Array.isArray(clients)) {
-        knownEmails = new Set(clients.map((c) => c.email).filter(Boolean));
-      }
-    } catch {}
-
-    try {
-      const { url } = getMonitorCfg();
-      if (url) {
-        const res = await monitorGet('/api/clients/batch-summary');
-        if (res && res.clients) batchSummary = res.clients;
-      }
-    } catch {}
-    injectInlineButtons();
-  }
-
-  function injectInlineButtons() {
-    if (!knownEmails.size) return;
-
-    // 1. Desktop AntD Table: exclude .ant-table-measure-row and checkbox column (.ant-table-selection-column)
-    document.querySelectorAll('tr.ant-table-row:not(.ant-table-measure-row)').forEach((tr) => {
-      if (tr.dataset.xmBound === '1') {
-        updateInlineChip(tr);
-        return;
-      }
-      const tds = Array.from(tr.querySelectorAll('td')).filter(
-        (td) => !td.classList.contains('ant-table-selection-column')
-      );
-      for (const td of tds) {
-        // Find exact text match node for email (usually first line of the client column)
-        const walker = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
-        let node;
-        while ((node = walker.nextNode())) {
-          const text = node.nodeValue ? node.nodeValue.trim() : '';
-          if (text && knownEmails.has(text)) {
-            const parent = node.parentElement;
-            if (!parent || parent.closest('.xm-inline-wrap')) continue;
-            const wrap = document.createElement('span');
-            wrap.className = 'xm-inline-wrap';
-            wrap.innerHTML = `<button type="button" class="xm-row-btn" data-xm-detail="${esc(text)}" title="查看今日/IP/域名/速率监控">📈</button><span class="xm-row-chip" data-xm-chip="${esc(text)}"></span>`;
-            parent.insertAdjacentElement('afterend', wrap);
-            tr.dataset.xmBound = '1';
-            updateInlineChip(tr);
-            return;
-          }
-        }
-      }
-    });
-
-    // 2. Mobile Cards / Compact List items outside modal
-    document.querySelectorAll('.ant-card, .ant-list-item').forEach((card) => {
-      if (card.closest('#xm-modal') || card.dataset.xmBound === '1') return;
-      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const text = node.nodeValue ? node.nodeValue.trim() : '';
-        if (text && knownEmails.has(text)) {
-          const parent = node.parentElement;
-          if (!parent || parent.closest('.xm-inline-wrap')) continue;
-          const wrap = document.createElement('span');
-          wrap.className = 'xm-inline-wrap';
-          wrap.innerHTML = `<button type="button" class="xm-row-btn" data-xm-detail="${esc(text)}" title="查看监控详情">📈</button>`;
-          parent.insertAdjacentElement('afterend', wrap);
-          card.dataset.xmBound = '1';
-          return;
-        }
-      }
-    });
-  }
-
-  function updateInlineChip(scope) {
-    scope.querySelectorAll('[data-xm-chip]').forEach((el) => {
-      const email = el.getAttribute('data-xm-chip');
-      const s = batchSummary[email];
-      if (!s) {
-        el.textContent = '';
-        return;
-      }
-      const today = (s.todayUp || 0) + (s.todayDown || 0);
-      el.textContent = `今${fmtBytes(today)}·${s.ipCount || 0}IP`;
-    });
-  }
-
-  // ---- Main Modal & UI ----
+  // ---- Main Modal & UI (Pure FAB, zero native table mutation) ----
   function buildUI() {
     injectStyles();
 
@@ -609,9 +520,10 @@
       <div id="xm-modal" role="dialog" aria-modal="true">
         <div class="xm-header">
           <div style="font-size:15px;font-weight:700">3x-ui 历史流量 & 行为监控</div>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button type="button" class="xm-btn sm" id="xm-refresh-all">↻ 刷新数据</button>
-            <button type="button" class="xm-btn sm" id="xm-export-csv">⬇ 导出 CSV</button>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="xm-btn sm" id="xm-theme-toggle">🌙 暗色</button>
+            <button type="button" class="xm-btn sm" id="xm-refresh-all">↻ 刷新</button>
+            <button type="button" class="xm-btn sm" id="xm-export-csv">⬇ CSV</button>
             <button type="button" class="xm-btn sm" id="xm-close">✕ 关闭</button>
           </div>
         </div>
@@ -625,7 +537,6 @@
     `;
     document.body.appendChild(backdrop);
 
-    // Set Used Traffic Sub-Modal (from reference script)
     const editBackdrop = document.createElement('div');
     editBackdrop.id = 'xm-edit-backdrop';
     editBackdrop.innerHTML = `
@@ -635,7 +546,7 @@
           <button type="button" class="xm-btn sm" id="xm-edit-close">✕</button>
         </div>
         <div class="xm-body">
-          <div id="xm-edit-meta" style="font-size:12px;opacity:.78;margin-bottom:10px"></div>
+          <div id="xm-edit-meta" style="font-size:12px;color:var(--xm-muted);margin-bottom:10px"></div>
           <div class="xm-pills" style="margin-bottom:12px">
             <button type="button" class="xm-pill active" data-emode="total">按合计写入</button>
             <button type="button" class="xm-pill" data-emode="split">分别设置 ↑/↓</button>
@@ -658,7 +569,7 @@
               <select id="xm-e-down-unit" class="xm-select"><option value="GB" selected>GB</option><option value="MB">MB</option><option value="KB">KB</option><option value="B">B</option></select>
             </div>
           </div>
-          <div id="xm-edit-preview" style="font-size:12px;padding:8px 10px;border-radius:8px;border:1px dashed rgba(128,128,128,0.4);margin-bottom:8px"></div>
+          <div id="xm-edit-preview" style="font-size:12px;padding:8px 10px;border-radius:8px;border:1px dashed var(--xm-border);margin-bottom:8px"></div>
           <div id="xm-edit-err" style="color:#ef4444;font-size:12px;min-height:18px;margin-bottom:6px"></div>
           <div style="display:flex;justify-content:flex-end;gap:8px">
             <button type="button" class="xm-btn" id="xm-edit-cancel">取消</button>
@@ -672,17 +583,18 @@
     const modal = document.getElementById('xm-modal');
     const editModal = document.getElementById('xm-edit-modal');
     const bodyEl = document.getElementById('xm-body');
+    const themeToggleBtn = document.getElementById('xm-theme-toggle');
 
     const uiState = {
-      tab: 'overview', // overview | detail | settings
+      tab: 'overview',
       search: '',
       group: '',
-      qf: 'all', // all | today | quota80 | multiIp | disabled
+      qf: 'all',
       sortKey: 'lifetimeTotal',
       sortDir: 'desc',
       statusText: '准备就绪',
       detailEmail: '',
-      detailTab: 'traffic', // traffic | ips | domains
+      detailTab: 'traffic',
       domScope: 'date',
       domHideIp: false,
       domOutbound: '',
@@ -692,10 +604,17 @@
     };
 
     function syncThemeClass() {
-      const dark = detectDarkTheme();
+      const dark = resolveIsDark();
       modal.classList.toggle('dark', dark);
       editModal.classList.toggle('dark', dark);
+      themeToggleBtn.textContent = dark ? '☀ 亮色' : '🌙 暗色';
     }
+
+    themeToggleBtn.onclick = () => {
+      const next = resolveIsDark() ? 'light' : 'dark';
+      storeSet(KEY_THEME, next);
+      syncThemeClass();
+    };
 
     function setTab(tab) {
       uiState.tab = tab;
@@ -723,7 +642,6 @@
 
         if (monitorRes && monitorRes.clients) {
           batchSummary = monitorRes.clients;
-          injectInlineButtons();
         }
 
         if (!Array.isArray(clients) || !clients.length) {
@@ -733,7 +651,6 @@
           return;
         }
 
-        knownEmails = new Set(clients.map((c) => c.email).filter(Boolean));
         let done = 0;
         const total = clients.length;
         uiState.statusText = `正在并发获取 usageHistory: 0 / ${total}`;
@@ -836,7 +753,7 @@
       const sumToday = list.reduce((s, r) => s + (r.todayTotal || 0), 0);
 
       bodyEl.innerHTML = `
-        <div style="font-size:12px;opacity:.75;margin-bottom:8px" id="xm-ov-progress">${esc(uiState.statusText)}</div>
+        <div style="font-size:12px;color:var(--xm-muted);margin-bottom:8px" id="xm-ov-progress">${esc(uiState.statusText)}</div>
         <div class="xm-summary">
           <div class="xm-kpi"><div class="xm-kpi-label">筛选客户端</div><div class="xm-kpi-val">${list.length} / ${rows.length}</div></div>
           <div class="xm-kpi"><div class="xm-kpi-label">历史累计合计</div><div class="xm-kpi-val">${fmtBytes(sumLife)}</div></div>
@@ -893,7 +810,7 @@
                   <td>${r.enable ? '<span class="xm-tag ok">启用</span>' : '<span class="xm-tag off">停用</span>'}</td>
                   <td class="xm-num">
                     <div><b>${fmtBytes(r.lifetimeTotal)}</b></div>
-                    <div style="font-size:11px;opacity:.7">↑${fmtBytes(r.lifetimeUp)} ↓${fmtBytes(r.lifetimeDown)}</div>
+                    <div style="font-size:11px;color:var(--xm-muted)">↑${fmtBytes(r.lifetimeUp)} ↓${fmtBytes(r.lifetimeDown)}</div>
                   </td>
                   <td class="xm-num">${fmtBytes(r.currentTotal)} / ${r.limit > 0 ? fmtBytes(r.limit) : '∞'}</td>
                   <td class="xm-num">${fmtBytes(r.todayTotal)}</td>
@@ -904,7 +821,7 @@
                     <button type="button" class="xm-btn sm" data-alias-email="${esc(r.email)}" title="设置本地备注(仅保存在当前浏览器)">🏷 备注</button>
                   </td>
                 </tr>
-              `).join('') : '<tr><td colspan="8" style="text-align:center;padding:20px;opacity:.7">暂无数据</td></tr>'}
+              `).join('') : '<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--xm-muted)">暂无数据</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -947,9 +864,9 @@
       const { url } = getMonitorCfg();
       if (!url) {
         bodyEl.innerHTML = `
-          <div style="padding:20px;border:1px dashed rgba(128,128,128,0.4);border-radius:10px">
+          <div style="padding:20px;border:1px dashed var(--xm-border);border-radius:10px">
             <h3 style="margin:0 0 8px">尚未配置 xui-monitor 服务地址</h3>
-            <p style="font-size:13px;opacity:.8;margin:0 0 12px">配置监控服务地址和访问密码后，即可在这里查看单个客户端的 24 小时速率曲线、历史连接 IP（支持归属地反查）和访问域名记录。</p>
+            <p style="font-size:13px;color:var(--xm-muted);margin:0 0 12px">配置监控服务地址和访问密码后，即可在这里查看单个客户端的 24 小时速率曲线、历史连接 IP（支持归属地反查）和访问域名记录。</p>
             <button type="button" class="xm-btn primary" id="xm-go-settings">前往「⚙ 监控连接设置」</button>
           </div>
         `;
@@ -960,11 +877,11 @@
       if (!uiState.detailEmail && rows.length) uiState.detailEmail = rows[0].email;
       const email = uiState.detailEmail;
       if (!email) {
-        bodyEl.innerHTML = '<div style="padding:20px;opacity:.75">请先打开「历史总览」或点击客户端表格中的 📈 按钮。</div>';
+        bodyEl.innerHTML = '<div style="padding:20px;color:var(--xm-muted)">请先在「历史总览」中选择要查看监控详情的客户端。</div>';
         return;
       }
 
-      bodyEl.innerHTML = '<div style="padding:18px;opacity:.75">正在从 xui-monitor 加载监控数据...</div>';
+      bodyEl.innerHTML = '<div style="padding:18px;color:var(--xm-muted)">正在从 xui-monitor 加载监控数据...</div>';
       try {
         const detail = await monitorGet(`/api/client?email=${encodeURIComponent(email)}`);
         const tot = (detail.totalUp || 0) + (detail.totalDown || 0);
@@ -977,7 +894,7 @@
             <div>
               <strong style="font-size:15px">${esc(detail.email)}</strong>
               <span class="xm-tag ${detail.online ? 'ok' : ''}">${detail.online ? '在线' : '离线'}</span>
-              <span style="font-size:12px;opacity:.75;margin-left:6px">总计 ${fmtBytes(tot)} · ${ips.length} 个历史 IP</span>
+              <span style="font-size:12px;color:var(--xm-muted);margin-left:6px">总计 ${fmtBytes(tot)} · ${ips.length} 个历史 IP</span>
             </div>
             <div class="xm-pills" style="margin:0">
               <button type="button" class="xm-pill ${uiState.detailTab === 'traffic' ? 'active' : ''}" data-dtab="traffic">速率 & 每日</button>
@@ -1006,7 +923,7 @@
                       <td class="xm-num">${fmtBytes(d.down)}</td>
                       <td class="xm-num"><b>${fmtBytes((d.up || 0) + (d.down || 0))}</b></td>
                     </tr>
-                  `).join('') : '<tr><td colspan="4" style="text-align:center;opacity:.7">暂无每日记录</td></tr>'}
+                  `).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--xm-muted)">暂无每日记录</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -1015,7 +932,7 @@
           drawMiniSpeed(document.getElementById('xm-speed-canvas'), speed.points || []);
         } else if (uiState.detailTab === 'ips') {
           inner.innerHTML = `
-            <div style="font-size:12px;opacity:.75;margin-bottom:8px">点击 IP 可复制；点击「查归属地」按需查询公开地理位置（不自动外发全部 IP）。</div>
+            <div style="font-size:12px;color:var(--xm-muted);margin-bottom:8px">点击 IP 可复制；点击「查归属地」按需查询公开地理位置（不自动外发全部 IP）。</div>
             <div class="xm-table-wrap">
               <table class="xm-table">
                 <thead><tr><th>IP 地址</th><th>次数</th><th>近似上传</th><th>近似下载</th><th>最近活跃</th><th>归属地 / ASN</th></tr></thead>
@@ -1029,7 +946,7 @@
                       <td class="xm-num">${fmtTime(ip.lastSeen)}</td>
                       <td><button type="button" class="xm-btn sm" data-geo-ip="${esc(ip.ip)}">🔍 查归属地</button></td>
                     </tr>
-                  `).join('') : '<tr><td colspan="6" style="text-align:center;opacity:.7">暂无历史 IP</td></tr>'}
+                  `).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--xm-muted)">暂无历史 IP</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -1052,7 +969,7 @@
                 <button type="button" class="xm-btn sm primary" id="xm-d-go">查询</button>
               </div>
             </div>
-            <div id="xm-dom-list">加载域名记录...</div>
+            <div id="xm-dom-list" style="color:var(--xm-muted)">加载域名记录...</div>
           `;
           const loadDom = async () => {
             const qs = new URLSearchParams({
@@ -1077,7 +994,7 @@
                         <td class="xm-num">${d.hits}</td>
                         <td class="xm-num">${fmtTime(d.lastSeen)}</td>
                       </tr>
-                    `).join('') : '<tr><td colspan="4" style="text-align:center;opacity:.7">暂无域名记录</td></tr>'}
+                    `).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--xm-muted)">暂无域名记录</td></tr>'}
                   </tbody>
                 </table>
               </div>
@@ -1139,7 +1056,7 @@
       bodyEl.innerHTML = `
         <div style="max-width:640px">
           <h3 style="margin:0 0 8px;font-size:15px">连接外部 xui-monitor 服务</h3>
-          <p style="font-size:12.5px;opacity:.8;margin:0 0 14px;line-height:1.6">
+          <p style="font-size:12.5px;color:var(--xm-muted);margin:0 0 14px;line-height:1.6">
             <b>重要说明：</b><br>
             1. <b>3x-ui 原生功能</b>（历史总量 <code>usageHistory</code>、设已用流量、导出）直接使用你当前已登录的 3x-ui 浏览器会话，无需额外密码。<br>
             2. 下方两项仅用于连接独立运行的 <b>xui-monitor</b> 监控后端（读取今日流量、24h 速率、IP 历史与访问域名）：<br>
@@ -1176,14 +1093,13 @@
         try {
           await monitorGet('/api/clients/batch-summary');
           st.innerHTML = '<span style="color:#10b981;font-weight:600">✓ 连接并鉴权成功！</span>';
-          await syncLightSummaryForInline();
         } catch (err) {
           st.innerHTML = `<span style="color:#ef4444">✗ 连接失败：${esc(err.message)}</span>`;
         }
       };
     }
 
-    // ---- Edit Traffic Modal Logic (from reference 1.1.0) ----
+    // ---- Edit Traffic Modal Logic ----
     function computeEditBytes() {
       if (uiState.editMode === 'total') {
         const v = Number(document.getElementById('xm-e-total').value);
@@ -1287,17 +1203,7 @@
       }
     };
 
-    // Global delegation for inline table buttons, modal actions, IP geolocation & copy
     document.addEventListener('click', async (e) => {
-      const rowBtn = e.target.closest('[data-xm-detail]');
-      if (rowBtn) {
-        e.stopPropagation();
-        uiState.detailEmail = rowBtn.dataset.xmDetail;
-        syncThemeClass();
-        backdrop.classList.add('open');
-        setTab('detail');
-        return;
-      }
       const openDet = e.target.closest('[data-open-detail]');
       if (openDet) {
         uiState.detailEmail = openDet.dataset.openDetail;
@@ -1343,16 +1249,6 @@
         copyText(copyEl.dataset.copy);
       }
     });
-
-    // Observe AntD table re-renders / pagination / tab switches cleanly with debounce
-    const observer = new MutationObserver(() => {
-      clearTimeout(injectTimer);
-      injectTimer = setTimeout(injectInlineButtons, 300);
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-
-    void syncLightSummaryForInline();
-    setInterval(syncLightSummaryForInline, 30000);
   }
 
   buildUI();

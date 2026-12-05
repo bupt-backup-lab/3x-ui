@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -350,5 +351,25 @@ func TestMetadataServerStatusSearchAndDomainFilters(t *testing.T) {
 	}
 	if len(gs.IPs) != 1 || gs.IPs[0].Email != "alice" {
 		t.Fatalf("expected IP search match for alice, got %+v", gs)
+	}
+}
+
+func TestFetchOnlineClients(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/base/panel/api/clients/onlines" {
+			_, _ = w.Write([]byte(`{"success":true,"msg":"","obj":["mokakaka","Jakabo"]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewXUIClient(srv.URL+"/base", "tok", false)
+	emails, err := c.FetchOnlineClients(context.Background())
+	if err != nil {
+		t.Fatalf("FetchOnlineClients: %v", err)
+	}
+	if len(emails) != 2 || emails[0] != "mokakaka" || emails[1] != "Jakabo" {
+		t.Fatalf("unexpected online emails: %+v", emails)
 	}
 }

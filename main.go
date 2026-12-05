@@ -187,6 +187,11 @@ func pollTrafficOnce(ctx context.Context, cfg *Config, client *XUIClient, store 
 		log.Printf("poll traffic snapshot failed: %v", err)
 		return
 	}
+	if onlines, err := client.FetchOnlineClients(reqCtx); err != nil {
+		log.Printf("poll online clients failed: %v", err)
+	} else if len(onlines) > 0 {
+		snap.OnlineEmails = append(snap.OnlineEmails, onlines...)
+	}
 	seeder := func(email string) (int64, int64, bool) {
 		hCtx, hCancel := context.WithTimeout(ctx, 5*time.Second)
 		defer hCancel()

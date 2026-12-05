@@ -1353,7 +1353,7 @@
 
     void syncLightSummaryForInline();
     setInterval(syncLightSummaryForInline, 30000);
-  })();
-  </script>
-</body>
-</html>
+  }
+
+  buildUI();
+})();

@@ -89,8 +89,27 @@ detect_arch() {
   esac
 }
 
+normalize_repo_and_tag() {
+  local raw="$REPO"
+  raw="${raw#https://github.com/}"
+  raw="${raw#http://github.com/}"
+  raw="${raw#github.com/}"
+  raw="${raw#/}"
+  if [[ "$raw" =~ ^([^/]+/[^/]+)/releases/tag/([^/?#]+) ]]; then
+    REPO="${BASH_REMATCH[1]}"
+    if [[ "$TAG" == "xui-monitor-latest" || -z "$TAG" ]]; then
+      TAG="${BASH_REMATCH[2]}"
+    fi
+  elif [[ "$raw" =~ ^([^/]+/[^/]+) ]]; then
+    REPO="${BASH_REMATCH[1]}"
+  fi
+  REPO="${REPO%.git}"
+  REPO="${REPO%/}"
+}
+
 auto_detect_repo() {
   if [[ -n "$REPO" ]]; then
+    normalize_repo_and_tag
     return
   fi
   if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -119,9 +138,17 @@ download_binary() {
     base_url="https://github.com/${REPO}/releases/download/${TAG}"
     info "正在下载 ${base_url}/${asset} ..."
     curl -fL --retry 3 -o "${tmpdir}/${asset}" "${base_url}/${asset}"
+    if command -v od >/dev/null 2>&1 && [[ "$(od -An -tx1 -N4 "${tmpdir}/${asset}" | tr -d ' \r\n')" != "7f454c46" ]]; then
+      err "下载的文件不是有效的 Linux 可执行程序（可能仓库/标签路径有误或返回了 HTML 网页），请检查 --repo (${REPO}) 与 --tag (${TAG})"
+    fi
     if curl -fsSL -o "${tmpdir}/SHA256SUMS.txt" "${base_url}/SHA256SUMS.txt"; then
       info "正在校验 SHA256..."
-      (cd "$tmpdir" && grep " ${asset}\$" SHA256SUMS.txt | sha256sum -c -)
+      local sum_line
+      sum_line="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+(\./)?${asset}\$" "${tmpdir}/SHA256SUMS.txt" || true)"
+      if [[ -z "$sum_line" ]]; then
+        err "SHA256SUMS.txt 中未找到 ${asset} 的有效校验行，请检查 Release 资源是否完整"
+      fi
+      (cd "$tmpdir" && printf '%s\n' "$sum_line" | sha256sum -c -)
     else
       warn "未找到 SHA256SUMS.txt，跳过校验"
     fi

@@ -233,7 +233,7 @@ sudo nginx -t && sudo systemctl reload nginx
    - **`xui_monitor_url`（监控服务地址）**：你通过 Nginx 反代出来的地址，例如 `https://panel.example.com/your_secret_monitor_path`（末尾不加 `/`）。
    - **`xui_monitor_token`（监控访问密码）**：你在 `/etc/xui-monitor/monitor.env` 中设置的 `MONITOR_PASSWORD`。
    - *(注意：这两项仅用于鉴权读取外部的 `xui-monitor` 监控服务，**不是** `3x-ui` 的后台管理密码或 API Token；3x-ui 面板自身的功能直接复用你当前的浏览器登录会话。)*
-4. 点击「保存并测试连接」通过后，在「📊 历史总览 & 设流量」表格中点击对应客户端行尾的 **「📈 监控」** 即可直达该客户端的 24h 速率、历史 IP（支持按需查询归属地）与访问域名视图。
+4. 点击「保存并测试连接」通过后，在「📊 总览 & 设流量」表格中点击对应客户端行的 **「📈 监控」** 即可直达该客户端的 24h 速率、历史 IP（支持按需查询归属地）与访问域名视图。
 
 ---
 

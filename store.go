@@ -26,11 +26,12 @@ type Store struct {
 	db  *sql.DB
 	loc *time.Location
 
-	mu           sync.RWMutex
-	onlineSet    map[string]bool
-	recentIPs    map[string]map[string]int64
-	serverStatus *ServerStatus
-	lastPollAt   time.Time
+	mu            sync.RWMutex
+	onlineSet     map[string]bool
+	lastTrafficAt map[string]int64
+	recentIPs     map[string]map[string]int64
+	serverStatus  *ServerStatus
+	lastPollAt    time.Time
 }
 
 // OverviewResponse is returned by GET /api/overview.
@@ -362,8 +363,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	unixSec := now.Unix()
 	bucketTS := (unixSec / int64(bucketSeconds)) * int64(bucketSeconds)
 
-	// Update live online set in memory (3x-ui populates OnlineTree when panelGuid is set,
-	// and falls back to OnlineEmails only when OnlineTree is empty).
+	// Collect online emails from /clients/onlines, OnlineTree, and recent LastOnline signals.
 	onlineMap := make(map[string]bool, len(snap.OnlineEmails))
 	for _, email := range snap.OnlineEmails {
 		if email != "" {
@@ -377,10 +377,25 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 			}
 		}
 	}
-	s.mu.Lock()
-	s.onlineSet = onlineMap
-	s.lastPollAt = now
-	s.mu.Unlock()
+	isRecentOnlineTS := func(ts int64) bool {
+		if ts <= 0 {
+			return false
+		}
+		if ts > 1_000_000_000_000 {
+			ts /= 1000
+		}
+		return unixSec-ts <= 90
+	}
+	for email, ts := range snap.LastOnlineMap {
+		if email != "" && isRecentOnlineTS(ts) {
+			onlineMap[email] = true
+		}
+	}
+	for _, c := range snap.Clients {
+		if c.Email != "" && isRecentOnlineTS(c.LastOnline) {
+			onlineMap[c.Email] = true
+		}
+	}
 
 	type prevState struct {
 		lastUp    int64
@@ -509,6 +524,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		}
 
 		if deltaUp > 0 || deltaDown > 0 {
+			onlineMap[c.Email] = true
 			if _, err := stmtDaily.Exec(dateStr, c.Email, deltaUp, deltaDown, unixSec); err != nil {
 				return err
 			}
@@ -523,7 +539,36 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if s.lastTrafficAt == nil {
+		s.lastTrafficAt = make(map[string]int64)
+	}
+	// Track clients whose counters advanced in this snapshot so brief polling gaps stay online for 90s.
+	for _, c := range snap.Clients {
+		if c.Email == "" {
+			continue
+		}
+		if st, seen := existing[c.Email]; seen {
+			if calcCounterDelta(st.lastUp, c.Up) > 0 || calcCounterDelta(st.lastDown, c.Down) > 0 {
+				s.lastTrafficAt[c.Email] = unixSec
+			}
+		}
+	}
+	for email, ts := range s.lastTrafficAt {
+		if unixSec-ts <= 90 {
+			onlineMap[email] = true
+		} else {
+			delete(s.lastTrafficAt, email)
+		}
+	}
+	s.onlineSet = onlineMap
+	s.lastPollAt = now
+	s.mu.Unlock()
+	return nil
 }
 
 func calcCounterDelta(prev, curr int64) int64 {

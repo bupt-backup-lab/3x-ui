@@ -27,9 +27,10 @@ type apiEnvelope struct {
 
 // TrafficSnapshot mirrors the subset of NodeTrafficSnapshotV1 needed for monitoring.
 type TrafficSnapshot struct {
-	Clients      []ClientTrafficRow  `json:"clients"`
-	OnlineEmails []string            `json:"onlineEmails"`
-	OnlineTree   map[string][]string `json:"onlineTree"`
+	Clients       []ClientTrafficRow  `json:"clients"`
+	OnlineEmails  []string            `json:"onlineEmails"`
+	OnlineTree    map[string][]string `json:"onlineTree"`
+	LastOnlineMap map[string]int64    `json:"lastOnlineMap"`
 }
 
 type ClientTrafficRow struct {

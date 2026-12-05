@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         3x-ui 历史流量统计 & 监控增强
 // @namespace    https://github.com/MHSanaei/3x-ui
-// @version      2.1.0
+// @version      2.2.0
 // @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(速率曲线/历史IP归属地/访问域名)，支持暗色模式且绝不修改原页面表格排版
 // @match        *://*/*/panel/*
 // @match        *://*/panel/*
@@ -401,21 +401,23 @@
         background: var(--xm-bg-2);
         border-bottom: 1px solid var(--xm-border);
         flex-wrap: wrap;
+        flex-shrink: 0;
       }
       .xm-tabs {
         display: flex; gap: 6px; padding: 0 16px;
         background: var(--xm-bg-2);
         border-bottom: 1px solid var(--xm-border);
         overflow-x: auto;
+        flex-shrink: 0;
       }
       .xm-tab {
         padding: 9px 12px; border: none; border-bottom: 2px solid transparent;
         background: transparent; color: var(--xm-muted); font-size: 13px; font-weight: 600;
-        cursor: pointer; white-space: nowrap;
+        cursor: pointer; white-space: nowrap; flex-shrink: 0;
       }
       .xm-tab.active { color: var(--xm-accent); border-bottom-color: var(--xm-accent); }
 
-      .xm-body { flex: 1; overflow-y: auto; padding: 14px 16px; background: var(--xm-bg); }
+      .xm-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; background: var(--xm-bg); }
 
       .xm-btn {
         padding: 6px 11px; border-radius: 7px; border: 1px solid var(--xm-border);
@@ -528,7 +530,7 @@
           </div>
         </div>
         <div class="xm-tabs" id="xm-main-tabs">
-          <button type="button" class="xm-tab active" data-tab="overview">📊 历史总览 & 设流量</button>
+          <button type="button" class="xm-tab active" data-tab="overview">📊 总览 & 设流量</button>
           <button type="button" class="xm-tab" data-tab="detail">📈 单客户端监控</button>
           <button type="button" class="xm-tab" data-tab="settings">⚙ 监控连接设置</button>
         </div>
@@ -816,8 +818,8 @@
                   <td class="xm-num">${fmtBytes(r.todayTotal)}</td>
                   <td class="xm-num">${r.ipCount} IP · ${r.domainCount} 域</td>
                   <td style="white-space:nowrap">
-                    <button type="button" class="xm-btn sm" data-open-detail="${esc(r.email)}">📈 监控</button>
                     <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
+                    <button type="button" class="xm-btn sm primary" data-open-detail="${esc(r.email)}">📈 监控</button>
                     <button type="button" class="xm-btn sm" data-alias-email="${esc(r.email)}" title="设置本地备注(仅保存在当前浏览器)">🏷 备注</button>
                   </td>
                 </tr>
@@ -832,8 +834,8 @@
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
                 <div><strong>${esc(r.email)}</strong> ${aliases[r.email] ? `<span class="xm-tag">${esc(aliases[r.email])}</span>` : ''}</div>
                 <div style="display:flex;gap:5px">
-                  <button type="button" class="xm-btn sm" data-open-detail="${esc(r.email)}">📈 监控</button>
-                  <button type="button" class="xm-btn sm primary" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
+                  <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
+                  <button type="button" class="xm-btn sm primary" data-open-detail="${esc(r.email)}">📈 监控</button>
                 </div>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;font-size:12px">
@@ -877,7 +879,7 @@
       if (!uiState.detailEmail && rows.length) uiState.detailEmail = rows[0].email;
       const email = uiState.detailEmail;
       if (!email) {
-        bodyEl.innerHTML = '<div style="padding:20px;color:var(--xm-muted)">请先在「历史总览」中选择要查看监控详情的客户端。</div>';
+        bodyEl.innerHTML = '<div style="padding:20px;color:var(--xm-muted)">请先在「总览 & 设流量」中选择要查看监控详情的客户端。</div>';
         return;
       }
 

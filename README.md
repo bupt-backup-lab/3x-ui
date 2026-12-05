@@ -1,63 +1,277 @@
-# xui-monitor
+# xui-monitor — 3x-ui 轻量级流量与行为监控伴侣
 
-轻量级、纯 Go 静态编译的 `3x-ui` 外挂监控服务（常驻内存约 8~15 MB），数据持久化在本地 SQLite 中，内置适配手机浏览器的单页 Web 看板与 API 接口，并提供配套的暴力猴（Violentmonkey）增强脚本。
+`xui-monitor` 是一个面向容器化（Podman / Docker）或裸机部署的 `3x-ui` 的**纯只读**轻量级监控伴侣：
 
-## 核心功能
-
-* **每日流量统计 & 总和统计**：定时采集 `/panel/api/inbounds/trafficSnapshot`，首次发现客户端自动从 `/panel/api/clients/usageHistory/:email` 导入历史总计，兼容面板重置清零，按天累加统计。
-* **每日 24h 网速曲线**：按固定时间桶（默认 `60s`）仅记录有流量变动的窗口，支持 `1m / 5m / 15m / 1h` 粒度切换与上传/下载双线折线图。
-* **永久历史连接 IP**：定时拉取 `/panel/api/server/clientIps`（突破面板 30 分钟自动淘汰限制），永久记录每个客户端的真实 IP、首次/末次活跃时间、出现次数，并在单 IP 独占在线时段附带近似流量归因。
-* **访问域名历史记录**：增量 `tail` Xray 访问日志（自动兼容 3x-ui 日志截断清理），按天与总计去重汇总目标域名与出站方式。
-* **暴力猴增强脚本**：[`userscript/xui-monitor.user.js`](./userscript/xui-monitor.user.js) 可直接在 3x-ui 面板列表注入每日/总计流量与详情弹窗（含手机适配）。
+- **极低资源占用**：单 Go 静态二进制 + 嵌入式单页 Web UI + 纯 Go SQLite（`modernc.org/sqlite`，开启 WAL 模式），无 CGO、无需额外数据库容器，实测常驻内存约 ~13 MB、CPU < 0.1%。
+- **严格只读安全**：Web 监控面板仅通过只读 API 拉取 3x-ui 状态与历史，绝不修改或重置 3x-ui 面板上的任何流量和配置；公网暴露仅靠随机子路径 + 强密码保护。
+- **永久历史与完整日志**：支持将服务运行日志持续追加写入 `/var/log/x-ui-monitor`（或 `/var/log/xui-monitor/monitor.log`）并同步输出至 `systemd journald`；默认永久保留速率曲线、每日统计、历史 IP 与访问域名记录（`RETENTION_DAYS=0`）。
 
 ---
 
-## 快速部署（Podman + 宿主机 systemd）
+## 核心功能
 
-### 1. 在 3x-ui 面板做好两项配置
-1. **签发 API Token**：面板设置 → API Tokens → 创建一个作用域为 `admin` 的 Token。
-2. **开启 Xray 访问日志与域名嗅探**（用于记录访问域名；若不需要域名记录可跳过）：
-   * 进入 **Xray 配置 → 基础配置 → 日志**，将 **「访问日志」** 下拉改为 `./access.log`（或保持已在高级配置里填写的文件名），点击 **「保存」**。
-   * **重要说明**：`3x-ui` 后端（`resolveXrayLogPaths`）会强制把访问日志收拢到容器内的日志目录 `XUI_LOG_FOLDER`（默认是 **`/var/log/x-ui/`**，因此 `./access.log` 实际会写入 `/var/log/x-ui/access.log`）。请在 Podman Compose 中额外挂载该日志目录（或在环境变量里把 `XUI_LOG_FOLDER` 指到已挂载目录）：
-     ```yaml
-     volumes:
-       - /path/to/3xui/db:/etc/x-ui:Z
-       - /path/to/3xui/logs:/var/log/x-ui:Z
-     ```
-   * 进入 **入站**，编辑你的入站配置，确认 **Sniffing（流量探测）** 已开启（否则日志中只会记录目标 IP 而非域名）。
+### 1. 独立监控 Web UI（亮 / 暗主题自适应，移动端友好）
+- **服务器实时状态条**：展示 CPU 使用率、内存占用、系统运行时长、Xray 运行状态与版本、实时上下行网速。
+- **全站 KPI 与 14–30 天每日趋势图**：柱状图展示全站每日上传/下载对比，点击任意日期柱子即可切换当天的详细视图。
+- **全站反查 IP / 访问域名**：输入任意 IP 片段或域名关键字（如 `1.1.1.1`、`youtube.com`），快速定位关联的客户端账号并直达详情。
+- **客户端多维视图**：分组筛选、配额进度条、到期天数提醒、在线状态、今日流量、历史总流量、历史 IP 数、域名数及 CSV 导出。
+- **滑出式详情抽屉**：
+  - **24 小时速率曲线**：高分屏 Canvas 折线图 + 悬停精确时刻网速提示 + 每日明细 CSV 导出。
+  - **历史连接 IP**：记录每个 IP 的首次/最近活跃时间、检测次数，并在单 IP 在线时近似估算上传/下载归因，支持点击复制。
+  - **访问域名记录**：增量追踪 Xray `access.log`，支持「当日 / 全部历史」切换、「隐藏纯 IP」、「仅看 `blocked` 拦截 / `direct` 直连」、关键字过滤、命中占比条与高对比度域名展示（解决浏览器自动着色导致的深蓝字看不清问题，支持点击复制）。
 
-### 2. 下载或编译二进制放到宿主机
-从 GitHub Actions 的 `Build xui-monitor` 任务下载 `xui-monitor-linux` Artifact 中的 `xui-monitor-linux-amd64`：
-```bash
-mkdir -p /opt/xui-monitor
-mv xui-monitor-linux-amd64 /opt/xui-monitor/xui-monitor
-chmod +x /opt/xui-monitor/xui-monitor
+### 2. 统一暴力猴（Violentmonkey）油猴脚本
+脚本路径：[`userscript/xui-monitor.user.js`](userscript/xui-monitor.user.js)
+
+- **双入口，不破坏原生 3x-ui 排版**：
+  - 仅在右下角保留 1 个统一悬浮按钮 **「📊 历史/监控」**；
+  - 仅在桌面端客户端邮箱文本旁（严格避开第 1 列复选框与 `.ant-table-measure-row`）和移动端卡片内嵌一个单行 `📈` 小图标及紧凑摘要，不撑高行高、不错位。
+- **整合两大能力**：
+  - **3x-ui 原生能力**：并发拉取 `usageHistory`（展示重置周期归档与历史累计总流量）、支持迁移或校准周期用的 **「⚙ 设流量」**（调用 `updateTraffic` 并自动处理 CSRF Token）、分组与状态快速气泡筛选、CSV 导出、浏览器本地备注。
+  - **xui-monitor 深度能力**：直接在面板弹窗内查看单客户端的 24h 速率曲线、历史 IP（支持点击 **「🔍 查归属地」** 按需查询）和访问域名记录。
+
+---
+
+## 前置准备：配置 3x-ui 与 Xray 访问日志
+
+在部署 `xui-monitor` 之前，建议先完成以下 3 项检查（若仅统计流量与 IP、不采集访问域名，可跳过第 2 项）：
+
+### 1. 生成 3x-ui API Token
+登录 3x-ui 后台 -> **面板设置 -> 面板 API（或 API Token）** -> 启用并生成一个 Token（对应后文的 `XUI_API_TOKEN`）。
+
+### 2. 开启 Xray `access.log` 与域名嗅探（Sniffing）
+根据新版 `3x-ui` 源码中的 `resolveXrayLogPaths` 逻辑：**无论面板里填写什么路径，3x-ui 都会把 `log.access` 的文件名强制限定在容器内环境变量 `XUI_LOG_FOLDER` 指定的目录下（默认 `/var/log/x-ui/`）**。
+
+因此如果你使用 Docker / Podman 部署 3x-ui，推荐在 `docker-compose.yml` 中显式挂载日志目录：
+
+```yaml
+services:
+  3xui:
+    volumes:
+      - /root/docker/3xui/db:/etc/x-ui:Z      # 非 SELinux 系统（Ubuntu/Debian）可去掉 :Z
+      - /root/docker/3xui/logs:/var/log/x-ui:Z # 容器内 XUI_LOG_FOLDER 默认目录
 ```
 
-### 3. 配置 `monitor.env`（所有选项均可在此文件修改）
+> **Podman + Systemd 用户必读避坑**：
+> 如果你为 3xui 生成了 systemd 托管服务（如 `container-3xui.service`），执行 `podman stop && podman rm` 时 systemd 可能会立即重建旧容器，导致新加的 `volumes` 挂载看起来“没生效”。修改 `docker-compose.yml` 后请按以下顺序重建：
+> ```bash
+> systemctl stop container-3xui.service   # 如使用了 systemd 托管容器
+> podman-compose -f /root/docker/docker-compose.yml up -d --force-recreate 3xui
+> ```
+> 若你的宿主机上运行了多套 compose 或快捷脚本（如 `tp up`），请确认操作的是包含 `3xui` 的那份 `docker-compose.yml`。
+
+然后在 3x-ui 面板中：
+1. **Xray 配置 -> 日志**：将 **Access Log（访问日志）** 设为 `/var/log/x-ui/access.log`（或直接填 `access.log`），保存并重启 Xray。此时宿主机 `/root/docker/3xui/logs/access.log` 就会实时写入日志。
+2. **入站规则 -> Sniffing（流量嗅探）**：建议为对应入站开启 `Sniffing`（勾选 `http`、`tls`），否则 Xray 访问日志里只会记录目标 IP（如 `1.1.1.1:53`）而解析不出域名。
+
+---
+
+## 部署方式一：使用一键安装 / 管理脚本（推荐）
+
+仓库根目录提供了 [`install.sh`](install.sh)，支持一键安装、**无损升级（保留配置、SQLite 数据库与历史日志）**、卸载（默认保留数据，支持 `--purge` 彻底清理）及日志查看。
+
+> 将下方的 `OWNER/REPO` 替换为你存放 `xui-monitor` Release 的 GitHub 仓库（例如 `yourname/3x-ui`）。
+
+### 安装
+
 ```bash
-cp deploy/monitor.env.example /opt/xui-monitor/monitor.env
-chmod 600 /opt/xui-monitor/monitor.env
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/install.sh | \
+  sudo bash -s -- install --repo OWNER/REPO
 ```
 
-常用参数说明（改完 `systemctl restart xui-monitor` 生效）：
-* `XUI_PANEL_URL`：宿主机访问 3x-ui 的地址（如 `http://127.0.0.1:<端口>/<面板根路径>`）
-* `XUI_API_TOKEN`：面板签发的 `admin` API Token
-* `MONITOR_LISTEN`：默认 `127.0.0.1:8090`；**刚搭好想先直接从浏览器测试，可临时设为 `0.0.0.0:8090`（放行对应防火墙端口），验证正常后再改回 `127.0.0.1:8090` 交给 Nginx**
-* `MONITOR_BASE_PATH`：Nginx 子路径反代前缀（如 `/my-secret-monitor`）；直接用 IP:端口调试根路径时留空即可
-* `MONITOR_PASSWORD`：Web 看板登录密码 & API Bearer Token
-* `XRAY_ACCESS_LOG`：宿主机上的 Xray 访问日志路径（如 `<宿主机db挂载目录>/xray-access.log`；留空则关闭域名采集）
+安装完成后编辑配置文件并重启生效：
 
-### 4. 注册并启动 systemd 服务
 ```bash
-cp deploy/xui-monitor.service /etc/systemd/system/xui-monitor.service
-systemctl daemon-reload
-systemctl enable --now xui-monitor
-systemctl status xui-monitor
+sudo nano /etc/xui-monitor/monitor.env
+sudo systemctl restart xui-monitor
 ```
 
-### 5. 配置 Nginx 子路径反代
-将 [`deploy/nginx-subpath.conf.example`](./deploy/nginx-subpath.conf.example) 里的 `location` 块加入你的 Nginx `server { listen 443 ... }` 中（放在 `location /` 之前），把路径改成你在 `MONITOR_BASE_PATH` 中设置的秘密子路径，然后执行 `nginx -t && systemctl reload nginx`。
+### 日常管理、升级、日志与卸载
 
-### 6. 安装暴力猴脚本（可选）
-在浏览器安装 Violentmonkey / Tampermonkey 后导入 [`userscript/xui-monitor.user.js`](./userscript/xui-monitor.user.js)，打开 3x-ui 面板后点击右下角 `📊 监控设置`，填入反代地址（例如 `https://你的域名/你的子路径`）和 `MONITOR_PASSWORD` 即可。
+```bash
+# 仅升级二进制并重启（完整保留 /etc/xui-monitor/monitor.env、monitor.db 与历史日志）
+curl -fsSL https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/install.sh | \
+  sudo bash -s -- update --repo OWNER/REPO
+
+# 查看运行状态及数据库/日志大小
+sudo bash /path/to/install.sh status
+
+# 查看完整实时日志（journald）
+sudo bash /path/to/install.sh logs
+
+# 查看持久化的文件日志 (/var/log/xui-monitor/monitor.log)
+sudo bash /path/to/install.sh logs --file
+
+# 卸载服务与二进制（默认保留配置、数据库和完整日志，方便日后恢复）
+sudo bash /path/to/install.sh uninstall
+
+# 彻底卸载（同时删除配置、SQLite 数据库及全部日志文件）
+sudo bash /path/to/install.sh uninstall --purge
+```
+
+---
+
+## 部署方式二：纯手动完整部署 / 升级 / 卸载
+
+如果你不希望运行一键脚本，以下每一步均可手动完成：
+
+### 1. 创建目录与下载静态二进制（并校验 SHA256）
+
+```bash
+# 根据 CPU 架构选择 amd64 或 arm64
+ARCH="amd64"   # ARM64 服务器请改为 "arm64"
+REPO="OWNER/REPO"
+TAG="xui-monitor-latest"
+
+sudo mkdir -p /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
+sudo chmod 750 /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
+
+cd /tmp
+curl -fLO "https://github.com/${REPO}/releases/download/${TAG}/xui-monitor-linux-${ARCH}"
+curl -fLO "https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
+grep " xui-monitor-linux-${ARCH}\$" SHA256SUMS.txt | sha256sum -c -
+
+sudo install -m 0755 "xui-monitor-linux-${ARCH}" /usr/local/bin/xui-monitor
+```
+
+*(也可从 GitHub Actions Workflow Artifacts 下载，或在本机 Go 环境执行 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o xui-monitor .` 后上传至 `/usr/local/bin/xui-monitor`。)*
+
+### 2. 创建环境配置文件
+
+```bash
+sudo curl -fsSL "https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/deploy/monitor.env.example" \
+  -o /etc/xui-monitor/monitor.env
+sudo chmod 600 /etc/xui-monitor/monitor.env
+sudo nano /etc/xui-monitor/monitor.env
+```
+
+务必修改其中的 `MONITOR_BASE_PATH`、`MONITOR_PASSWORD`、`XUI_PANEL_URL`、`XUI_API_TOKEN` 及 `XRAY_ACCESS_LOG`。确保保留：
+- `MONITOR_LOG_FILE=/var/log/xui-monitor/monitor.log`（运行日志将追加写入该文件，永不自动截断）
+- `SPEED_RETENTION_DAYS=0` 与 `DOMAIN_RETENTION_DAYS=0`（永久保留完整监控历史）
+
+### 3. 安装并启动 systemd 服务
+
+```bash
+sudo curl -fsSL "https://raw.githubusercontent.com/OWNER/REPO/xui-monitor/deploy/xui-monitor.service" \
+  -o /etc/systemd/system/xui-monitor.service
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now xui-monitor
+sudo systemctl status xui-monitor --no-pager
+```
+
+### 4. 查看与备份完整日志 / 数据
+
+`xui-monitor` 同时保留两份日志来源：
+- **文件日志**：`/var/log/xui-monitor/monitor.log`（由程序以 `O_APPEND` 追加写入，包含完整启动信息、API/日志采集异常与启动自检提示）
+  ```bash
+  sudo tail -n 200 -f /var/log/xui-monitor/monitor.log
+  ```
+- **systemd journald 日志**：
+  ```bash
+  sudo journalctl -u xui-monitor -n 200 -f --no-pager
+  ```
+
+如需要完整备份历史数据与日志：
+```bash
+# 使用 sqlite3 在线热备份（或在 stop 后直接复制 .db / -wal / -shm）
+sudo sqlite3 /var/lib/xui-monitor/monitor.db ".backup '/tmp/monitor-backup.db'"
+```
+
+### 5. 手动升级
+
+```bash
+# 下载新版二进制并校验后覆盖，再重启服务；配置与数据库原封不动保留
+sudo install -m 0755 /tmp/xui-monitor-linux-amd64 /usr/local/bin/xui-monitor
+sudo systemctl restart xui-monitor
+```
+
+### 6. 手动卸载
+
+```bash
+sudo systemctl stop xui-monitor
+sudo systemctl disable xui-monitor
+sudo rm -f /etc/systemd/system/xui-monitor.service /usr/local/bin/xui-monitor
+sudo systemctl daemon-reload
+
+# 如果确认不再需要历史数据、配置和日志，再执行下面这一行彻底删除：
+# sudo rm -rf /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
+```
+
+---
+
+## Nginx 反向代理子路径配置
+
+参考模板：[`deploy/nginx-subpath.conf.example`](deploy/nginx-subpath.conf.example)
+
+将以下规则添加到你现有的 HTTPS `server { ... }` 块中（位于 `location /` 之前），并保证子路径与 `/etc/xui-monitor/monitor.env` 中的 `MONITOR_BASE_PATH` 完全一致：
+
+```nginx
+location = /your_secret_monitor_path {
+    return 301 https://$host/your_secret_monitor_path/;
+}
+
+location ^~ /your_secret_monitor_path/ {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Host               $host;
+    proxy_set_header X-Real-IP          $remote_addr;
+    proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto  $scheme;
+    proxy_set_header X-Forwarded-Scheme $scheme;
+    proxy_set_header X-Forwarded-Host   $host;
+}
+```
+
+重载 Nginx：
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+---
+
+## 暴力猴（Violentmonkey）脚本使用说明
+
+1. 在浏览器中安装 Violentmonkey 扩展，点击「+ 新建脚本」或从 GitHub Release 下载 [`xui-monitor.user.js`](userscript/xui-monitor.user.js) 导入。
+2. 登录你的 `3x-ui` 面板，点击右下角 **「📊 历史/监控」** 悬浮按钮即可使用原生的历史总流量统计与「设已用流量」功能。
+3. 切换到弹窗中的 **「⚙ 监控连接设置」** 标签页，填入两项配置：
+   - **`xui_monitor_url`（监控服务地址）**：你通过 Nginx 反代出来的地址，例如 `https://panel.example.com/your_secret_monitor_path`（末尾不加 `/`）。
+   - **`xui_monitor_token`（监控访问密码）**：你在 `/etc/xui-monitor/monitor.env` 中设置的 `MONITOR_PASSWORD`。
+   - *(注意：这两项仅用于鉴权读取外部的 `xui-monitor` 监控服务，**不是** `3x-ui` 的后台管理密码或 API Token；3x-ui 面板自身的功能直接复用你当前的浏览器登录会话。)*
+4. 点击「保存并测试连接」通过后，即可在面板客户端表格旁点击小图标 `📈` 直达该客户端的 24h 速率、历史 IP（支持按需查询归属地）与访问域名视图。
+
+---
+
+## 完整环境变量参考
+
+| 变量名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MONITOR_LISTEN` | `127.0.0.1:8090` | HTTP 监听地址 |
+| `MONITOR_BASE_PATH` | `""` | 反向代理子路径前缀（如 `/your_secret_monitor_path`） |
+| `MONITOR_PASSWORD` / `MONITOR_TOKEN` | `""` | 监控面板与 API 鉴权密码 |
+| `MONITOR_CORS_ORIGINS` | `""` | 允许跨域的 Origin 列表（逗号分隔） |
+| `XUI_PANEL_URL` | **必填** | 3x-ui 面板访问地址（含自身根路径） |
+| `XUI_API_TOKEN` | **必填** | 3x-ui 后台生成的 API Token |
+| `XUI_INSECURE_TLS` | `false` | 若 `XUI_PANEL_URL` 为自签名 HTTPS 则设为 `true` |
+| `XRAY_ACCESS_LOG` | `""` | 宿主机上的 Xray `access.log` 路径；留空则关闭域名采集 |
+| `MONITOR_DB_PATH` | `./monitor.db` | SQLite 数据库路径（生产建议 `/var/lib/xui-monitor/monitor.db`） |
+| `MONITOR_LOG_FILE` | `""` | 持久化日志文件路径（追加写入不截断；生产建议 `/var/log/xui-monitor/monitor.log`） |
+| `TRAFFIC_INTERVAL` | `15s` | 流量与服务器状态采集周期（最低 `5s`） |
+| `IP_INTERVAL` | `60s` | 在线客户端与 IP 归因轮询周期（最低 `10s`） |
+| `LOG_INTERVAL` | `3s` | Xray `access.log` 增量读取周期（最低 `1s`） |
+| `SPEED_BUCKET_SECONDS` | `60` | 速率曲线分桶秒数（最低 `5`） |
+| `SPEED_RETENTION_DAYS` | `0` | 速率分桶保留天数（`0` = 永久保留） |
+| `DOMAIN_RETENTION_DAYS` | `0` | 访问域名记录保留天数（`0` = 永久保留） |
+| `TZ` | 系统时区 | 日期边界与时间戳展示时区（如 `Asia/Shanghai`） |
+
+---
+
+## 常见问题排查
+
+- **域名列只看到 `1.1.1.1:53` 等 IP、看不到域名或看不到具体网页 URL？**
+  1. HTTP/TLS 加密流量只会把端口和 SNI 域名暴露给代理服务器，代理看不到具体的 URL 路径与网页内容（属正常加密边界）。
+  2. 请在 3x-ui 入站配置中开启 **Sniffing（嗅探）**，这样客户端发起 HTTPS / DNS 请求时才会记录域名而非纯 IP；页面内可勾选 **「隐藏纯 IP」** 来专注查看真实域名。
+- **日志中出现零星未知海外 IP 与 `:3478` 端口访问，是被攻击了吗？**
+  - UDP `:3478` 通常是浏览器或即时通讯工具（WhatsApp、Telegram、Zoom、Discord 等）的 **WebRTC STUN/TURN 探针**；连带出现的各类云厂商 IP 往往是正常应用的 CDN、测速节点或推送长连。
+- **`XRAY_ACCESS_LOG` 配置正确但权限拒绝（Permission Denied）？**
+  - 检查 `/etc/systemd/system/xui-monitor.service` 中是否存在 `ProtectHome=yes` 导致无法读取 `/root/...` 下的日志；模板及 `install.sh` 默认已设为 `ProtectHome=read-only`。

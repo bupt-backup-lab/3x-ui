@@ -19,6 +19,7 @@ type Config struct {
 	PanelToken          string
 	InsecureTLS         bool
 	DBPath              string
+	LogFile             string
 	AccessLogPath       string
 	TrafficInterval     time.Duration
 	IPInterval          time.Duration
@@ -39,12 +40,13 @@ func loadConfig() (*Config, error) {
 		PanelToken:          strings.TrimSpace(os.Getenv("XUI_API_TOKEN")),
 		InsecureTLS:         envBool("XUI_INSECURE_TLS", false),
 		DBPath:              envOrDefault("MONITOR_DB_PATH", "./monitor.db"),
+		LogFile:             strings.TrimSpace(os.Getenv("MONITOR_LOG_FILE")),
 		AccessLogPath:       strings.TrimSpace(os.Getenv("XRAY_ACCESS_LOG")),
 		TrafficInterval:     envDuration("TRAFFIC_INTERVAL", 15*time.Second),
 		IPInterval:          envDuration("IP_INTERVAL", 60*time.Second),
 		LogInterval:         envDuration("LOG_INTERVAL", 3*time.Second),
 		BucketSeconds:       envInt("SPEED_BUCKET_SECONDS", 60),
-		SpeedRetentionDays:  envInt("SPEED_RETENTION_DAYS", 30),
+		SpeedRetentionDays:  envInt("SPEED_RETENTION_DAYS", 0),
 		DomainRetentionDays: envInt("DOMAIN_RETENTION_DAYS", 0),
 	}
 
@@ -55,6 +57,7 @@ func loadConfig() (*Config, error) {
 	flag.StringVar(&cfg.PanelToken, "panel-token", cfg.PanelToken, "3x-ui admin API token")
 	flag.BoolVar(&cfg.InsecureTLS, "insecure-tls", cfg.InsecureTLS, "Skip TLS verification for panel URL")
 	flag.StringVar(&cfg.DBPath, "db", cfg.DBPath, "SQLite database file path")
+	flag.StringVar(&cfg.LogFile, "log-file", cfg.LogFile, "Optional service log file path (appended, never truncated)")
 	flag.StringVar(&cfg.AccessLogPath, "access-log", cfg.AccessLogPath, "Xray access.log file path")
 	flag.DurationVar(&cfg.TrafficInterval, "traffic-interval", cfg.TrafficInterval, "Traffic snapshot poll interval")
 	flag.DurationVar(&cfg.IPInterval, "ip-interval", cfg.IPInterval, "Client IP poll interval")

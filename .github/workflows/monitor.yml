@@ -1,13 +1,16 @@
-name: Build xui-monitor
+name: Build and Release xui-monitor
 
 on:
   workflow_dispatch:
   push:
     branches:
       - xui-monitor
+    tags:
+      - 'v*'
+      - 'monitor-v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -29,20 +32,40 @@ jobs:
       - name: Run unit tests
         run: go test -v ./...
 
-      - name: Build static binaries (amd64 & arm64)
+      - name: Build static binaries and release bundle
         run: |
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/xui-monitor-linux-amd64 .
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/xui-monitor-linux-arm64 .
-          sha256sum dist/xui-monitor-linux-* > dist/SHA256SUMS.txt
+          cp install.sh dist/install.sh
+          cp userscript/xui-monitor.user.js dist/xui-monitor.user.js
+          cp deploy/monitor.env.example dist/monitor.env.example
+          cp deploy/xui-monitor.service dist/xui-monitor.service
+          cp deploy/nginx-subpath.conf.example dist/nginx-subpath.conf.example
+          (cd dist && sha256sum xui-monitor-linux-amd64 xui-monitor-linux-arm64 install.sh xui-monitor.user.js > SHA256SUMS.txt)
 
-      - name: Upload xui-monitor binaries
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v7
         with:
           name: xui-monitor-linux
-          path: |
-            dist/xui-monitor-linux-amd64
-            dist/xui-monitor-linux-arm64
-            dist/SHA256SUMS.txt
-            userscript/xui-monitor.user.js
-            deploy/**
+          path: dist/*
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            TITLE="xui-monitor ${TAG}"
+          else
+            TAG="xui-monitor-latest"
+            TITLE="xui-monitor (${TAG})"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "$TITLE" \
+              --notes "Automated build from branch \`${{ github.ref_name }}\` (${{ github.sha }}). Includes static Linux binaries (amd64/arm64), install.sh, Violentmonkey userscript, systemd/nginx templates, and SHA256SUMS.txt."
+          fi

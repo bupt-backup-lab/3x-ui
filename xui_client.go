@@ -45,6 +45,34 @@ type ClientTrafficRow struct {
 	LastOnline int64  `json:"lastOnline"`
 }
 
+// ClientMetaRow mirrors group/comment metadata from /panel/api/clients/list.
+type ClientMetaRow struct {
+	Email      string `json:"email"`
+	Group      string `json:"group"`
+	Comment    string `json:"comment"`
+	TotalGB    int64  `json:"totalGB"`
+	ExpiryTime int64  `json:"expiryTime"`
+	Enable     bool   `json:"enable"`
+}
+
+// ServerStatus mirrors the lightweight subset of /panel/api/server/status.
+type ServerStatus struct {
+	CPU    float64 `json:"cpu"`
+	Uptime uint64  `json:"uptime"`
+	Mem    struct {
+		Current uint64 `json:"current"`
+		Total   uint64 `json:"total"`
+	} `json:"mem"`
+	Xray struct {
+		State   string `json:"state"`
+		Version string `json:"version"`
+	} `json:"xray"`
+	NetIO struct {
+		Up   uint64 `json:"up"`
+		Down uint64 `json:"down"`
+	} `json:"netIO"`
+}
+
 // ClientIPEntry mirrors model.ClientIpEntry.
 type ClientIPEntry struct {
 	IP        string `json:"ip"`
@@ -130,6 +158,22 @@ func (c *XUIClient) FetchTrafficSnapshot(ctx context.Context) (*TrafficSnapshot,
 	return &snap, nil
 }
 
+func (c *XUIClient) FetchClientMetadata(ctx context.Context) ([]ClientMetaRow, error) {
+	var list []ClientMetaRow
+	if err := c.getJSON(ctx, "/panel/api/clients/list", &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func (c *XUIClient) FetchServerStatus(ctx context.Context) (*ServerStatus, error) {
+	var st ServerStatus
+	if err := c.getJSON(ctx, "/panel/api/server/status", &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
 func (c *XUIClient) FetchUsageHistory(ctx context.Context, email string) (*UsageHistory, error) {
 	var h UsageHistory
 	path := "/panel/api/clients/usageHistory/" + url.PathEscape(email)
@@ -169,7 +213,6 @@ func decodeClientIPEntries(raw json.RawMessage) []ClientIPEntry {
 			return nil
 		}
 		raw = json.RawMessage(inner)
-		trimmed = strings.TrimSpace(inner)
 	}
 	var entries []ClientIPEntry
 	if err := json.Unmarshal(raw, &entries); err == nil && len(entries) > 0 {

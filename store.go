@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,30 +26,36 @@ type Store struct {
 	db  *sql.DB
 	loc *time.Location
 
-	mu         sync.RWMutex
-	onlineSet  map[string]bool
-	recentIPs  map[string]map[string]int64
-	lastPollAt time.Time
+	mu           sync.RWMutex
+	onlineSet    map[string]bool
+	recentIPs    map[string]map[string]int64
+	serverStatus *ServerStatus
+	lastPollAt   time.Time
 }
 
 // OverviewResponse is returned by GET /api/overview.
 type OverviewResponse struct {
-	Date           string                `json:"date"`
-	ServerNow      int64                 `json:"serverNow"`
-	TodayUp        int64                 `json:"todayUp"`
-	TodayDown      int64                 `json:"todayDown"`
-	TotalUp        int64                 `json:"totalUp"`
-	TotalDown      int64                 `json:"totalDown"`
-	ActiveClients  int                   `json:"activeClients"`
-	OnlineClients  int                   `json:"onlineClients"`
-	UniqueIPs      int                   `json:"uniqueIps"`
-	UniqueDomains  int                   `json:"uniqueDomains"`
-	AvailableDates []string              `json:"availableDates"`
-	Clients        []ClientOverviewEntry `json:"clients"`
+	Date            string                `json:"date"`
+	ServerNow       int64                 `json:"serverNow"`
+	TodayUp         int64                 `json:"todayUp"`
+	TodayDown       int64                 `json:"todayDown"`
+	TotalUp         int64                 `json:"totalUp"`
+	TotalDown       int64                 `json:"totalDown"`
+	ActiveClients   int                   `json:"activeClients"`
+	OnlineClients   int                   `json:"onlineClients"`
+	UniqueIPs       int                   `json:"uniqueIps"`
+	UniqueDomains   int                   `json:"uniqueDomains"`
+	AvailableDates  []string              `json:"availableDates"`
+	AvailableGroups []string              `json:"availableGroups"`
+	DailySeries     []DailyTrafficRow     `json:"dailySeries"`
+	ServerStatus    *ServerStatus         `json:"serverStatus,omitempty"`
+	Clients         []ClientOverviewEntry `json:"clients"`
 }
 
 type ClientOverviewEntry struct {
 	Email       string `json:"email"`
+	Group       string `json:"group"`
+	Comment     string `json:"comment"`
 	Enabled     bool   `json:"enabled"`
 	Online      bool   `json:"online"`
 	CurrentUp   int64  `json:"currentUp"`
@@ -93,6 +100,8 @@ type IPHistoryRow struct {
 
 type ClientDetailResponse struct {
 	Email       string            `json:"email"`
+	Group       string            `json:"group"`
+	Comment     string            `json:"comment"`
 	Enabled     bool              `json:"enabled"`
 	Online      bool              `json:"online"`
 	CurrentUp   int64             `json:"currentUp"`
@@ -134,10 +143,33 @@ type DomainStatRow struct {
 }
 
 type DomainListResponse struct {
-	Email   string          `json:"email"`
-	Date    string          `json:"date"`
-	Total   int             `json:"total"`
-	Domains []DomainStatRow `json:"domains"`
+	Email     string          `json:"email"`
+	Date      string          `json:"date"`
+	Total     int             `json:"total"`
+	TotalHits int64           `json:"totalHits"`
+	Domains   []DomainStatRow `json:"domains"`
+}
+
+type GlobalSearchIPMatch struct {
+	Email     string `json:"email"`
+	IP        string `json:"ip"`
+	FirstSeen int64  `json:"firstSeen"`
+	LastSeen  int64  `json:"lastSeen"`
+	Hits      int64  `json:"hits"`
+}
+
+type GlobalSearchDomainMatch struct {
+	Email    string `json:"email"`
+	Domain   string `json:"domain"`
+	Outbound string `json:"outbound"`
+	Hits     int64  `json:"hits"`
+	LastSeen int64  `json:"lastSeen"`
+}
+
+type GlobalSearchResponse struct {
+	Query   string                    `json:"query"`
+	IPs     []GlobalSearchIPMatch     `json:"ips"`
+	Domains []GlobalSearchDomainMatch `json:"domains"`
 }
 
 func OpenStore(dbPath string, loc *time.Location) (*Store, error) {
@@ -193,6 +225,8 @@ func (s *Store) migrate() error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS client_totals (
 			email TEXT PRIMARY KEY,
+			client_group TEXT NOT NULL DEFAULT '',
+			comment TEXT NOT NULL DEFAULT '',
 			last_raw_up INTEGER NOT NULL DEFAULT 0,
 			last_raw_down INTEGER NOT NULL DEFAULT 0,
 			total_up INTEGER NOT NULL DEFAULT 0,
@@ -253,7 +287,61 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
+
+	// Backward-compatible schema upgrade for existing monitor.db files.
+	for _, alter := range []string{
+		`ALTER TABLE client_totals ADD COLUMN client_group TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE client_totals ADD COLUMN comment TEXT NOT NULL DEFAULT '';`,
+	} {
+		if _, err := s.db.Exec(alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("alter client_totals: %w", err)
+		}
+	}
 	return nil
+}
+
+func (s *Store) SetServerStatus(st *ServerStatus) {
+	s.mu.Lock()
+	s.serverStatus = st
+	s.mu.Unlock()
+}
+
+func (s *Store) getServerStatus() *ServerStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.serverStatus == nil {
+		return nil
+	}
+	cp := *s.serverStatus
+	return &cp
+}
+
+// UpsertClientMetadata syncs group/comment metadata from /panel/api/clients/list.
+func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE client_totals SET client_group = ?, comment = ? WHERE email = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, r := range rows {
+		if r.Email == "" {
+			continue
+		}
+		if _, err := stmt.Exec(r.Group, r.Comment, r.Email); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // LifetimeSeeder optionally fetches historical lifetime traffic on first sight of a client.
@@ -320,7 +408,6 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	}
 	_ = rows.Close()
 
-	// Pre-fetch lifetime history outside the SQLite write transaction for brand-new clients.
 	seededTotals := make(map[string][2]int64)
 	if seeder != nil {
 		for _, c := range snap.Clients {
@@ -443,7 +530,6 @@ func calcCounterDelta(prev, curr int64) int64 {
 	if curr >= prev {
 		return curr - prev
 	}
-	// Traffic was reset in the panel; count the post-reset value as new delta.
 	return curr
 }
 
@@ -621,10 +707,13 @@ func (s *Store) PruneOldData(now time.Time, speedRetentionDays, domainRetentionD
 	return nil
 }
 
-func (s *Store) GetOverview(date string) (*OverviewResponse, error) {
+func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, error) {
 	now := time.Now().In(s.loc)
 	if date == "" {
 		date = now.Format("2006-01-02")
+	}
+	if trendDays <= 0 || trendDays > 90 {
+		trendDays = 30
 	}
 
 	s.mu.RLock()
@@ -635,14 +724,19 @@ func (s *Store) GetOverview(date string) (*OverviewResponse, error) {
 	s.mu.RUnlock()
 
 	out := &OverviewResponse{
-		Date:      date,
-		ServerNow: now.Unix(),
-		Clients:   []ClientOverviewEntry{},
+		Date:            date,
+		ServerNow:       now.Unix(),
+		ServerStatus:    s.getServerStatus(),
+		AvailableGroups: []string{},
+		DailySeries:     []DailyTrafficRow{},
+		Clients:         []ClientOverviewEntry{},
 	}
 
 	rows, err := s.db.Query(`
 		SELECT
 			t.email,
+			t.client_group,
+			t.comment,
 			t.enabled,
 			t.last_raw_up,
 			t.last_raw_down,
@@ -665,11 +759,12 @@ func (s *Store) GetOverview(date string) (*OverviewResponse, error) {
 	}
 	defer rows.Close()
 
+	groupSeen := make(map[string]bool)
 	for rows.Next() {
 		var item ClientOverviewEntry
 		var enabledInt int
 		if err := rows.Scan(
-			&item.Email, &enabledInt, &item.CurrentUp, &item.CurrentDown,
+			&item.Email, &item.Group, &item.Comment, &enabledInt, &item.CurrentUp, &item.CurrentDown,
 			&item.QuotaTotal, &item.ExpiryTime, &item.TodayUp, &item.TodayDown,
 			&item.TotalUp, &item.TotalDown, &item.LastOnline, &item.IPCount, &item.DomainCount,
 		); err != nil {
@@ -677,6 +772,10 @@ func (s *Store) GetOverview(date string) (*OverviewResponse, error) {
 		}
 		item.Enabled = enabledInt != 0
 		item.Online = onlineMap[item.Email]
+		if item.Group != "" && !groupSeen[item.Group] {
+			groupSeen[item.Group] = true
+			out.AvailableGroups = append(out.AvailableGroups, item.Group)
+		}
 		if item.Online {
 			out.OnlineClients++
 		}
@@ -692,6 +791,7 @@ func (s *Store) GetOverview(date string) (*OverviewResponse, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	sort.Strings(out.AvailableGroups)
 
 	_ = s.db.QueryRow(`SELECT COUNT(DISTINCT ip) FROM client_ip_history`).Scan(&out.UniqueIPs)
 	_ = s.db.QueryRow(`SELECT COUNT(DISTINCT domain) FROM daily_domain_stats`).Scan(&out.UniqueDomains)
@@ -713,6 +813,22 @@ func (s *Store) GetOverview(date string) (*OverviewResponse, error) {
 			out.AvailableDates = append([]string{date}, out.AvailableDates...)
 		}
 	}
+
+	seriesRows, err := s.db.Query(`SELECT date, SUM(up), SUM(down) FROM daily_traffic GROUP BY date ORDER BY date DESC LIMIT ?`, trendDays)
+	if err == nil {
+		defer seriesRows.Close()
+		var desc []DailyTrafficRow
+		for seriesRows.Next() {
+			var r DailyTrafficRow
+			if seriesRows.Scan(&r.Date, &r.Up, &r.Down) == nil {
+				desc = append(desc, r)
+			}
+		}
+		for i := len(desc) - 1; i >= 0; i-- {
+			out.DailySeries = append(out.DailySeries, desc[i])
+		}
+	}
+
 	return out, nil
 }
 
@@ -764,8 +880,8 @@ func (s *Store) GetClientDetail(email string) (*ClientDetailResponse, error) {
 		IPs:   []IPHistoryRow{},
 	}
 	var enabledInt int
-	err := s.db.QueryRow(`SELECT enabled, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, last_online FROM client_totals WHERE email = ?`, email).
-		Scan(&enabledInt, &detail.CurrentUp, &detail.CurrentDown, &detail.TotalUp, &detail.TotalDown, &detail.QuotaTotal, &detail.ExpiryTime, &detail.LastOnline)
+	err := s.db.QueryRow(`SELECT client_group, comment, enabled, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, last_online FROM client_totals WHERE email = ?`, email).
+		Scan(&detail.Group, &detail.Comment, &enabledInt, &detail.CurrentUp, &detail.CurrentDown, &detail.TotalUp, &detail.TotalDown, &detail.QuotaTotal, &detail.ExpiryTime, &detail.LastOnline)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
@@ -891,9 +1007,18 @@ func (s *Store) GetClientSpeed(email, date string, baseBucketSeconds, displayBuc
 	}, nil
 }
 
-func (s *Store) GetClientDomains(email, date, query string, limit int) (*DomainListResponse, error) {
+func isPureIPTarget(domain string) bool {
+	host := strings.TrimSpace(domain)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	return net.ParseIP(host) != nil
+}
+
+func (s *Store) GetClientDomains(email, date, query, outbound string, hideIP bool, limit int) (*DomainListResponse, error) {
 	if limit <= 0 || limit > 1000 {
-		limit = 200
+		limit = 300
 	}
 	if date == "" {
 		date = "all"
@@ -912,25 +1037,21 @@ func (s *Store) GetClientDomains(email, date, query string, limit int) (*DomainL
 		where = append(where, "date = ?")
 		args = append(args, date)
 	}
+	if ob := strings.TrimSpace(outbound); ob != "" {
+		where = append(where, "LOWER(outbound) = ?")
+		args = append(args, strings.ToLower(ob))
+	}
 	if q := strings.TrimSpace(strings.ToLower(query)); q != "" {
 		where = append(where, "LOWER(domain) LIKE ?")
 		args = append(args, "%"+q+"%")
 	}
 	whereSQL := strings.Join(where, " AND ")
 
-	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM daily_domain_stats WHERE `+whereSQL+` GROUP BY domain, outbound)`, args...).Scan(&total); err != nil {
-		return nil, err
-	}
-	out.Total = total
-
 	querySQL := `SELECT domain, outbound, SUM(hits) AS total_hits, MIN(first_seen), MAX(last_seen)
 		FROM daily_domain_stats
 		WHERE ` + whereSQL + `
 		GROUP BY domain, outbound
-		ORDER BY total_hits DESC, MAX(last_seen) DESC
-		LIMIT ?`
-	args = append(args, limit)
+		ORDER BY total_hits DESC, MAX(last_seen) DESC`
 	rows, err := s.db.Query(querySQL, args...)
 	if err != nil {
 		return nil, err
@@ -942,7 +1063,68 @@ func (s *Store) GetClientDomains(email, date, query string, limit int) (*DomainL
 		if err := rows.Scan(&row.Domain, &row.Outbound, &row.Hits, &row.FirstSeen, &row.LastSeen); err != nil {
 			return nil, err
 		}
-		out.Domains = append(out.Domains, row)
+		if hideIP && isPureIPTarget(row.Domain) {
+			continue
+		}
+		out.Total++
+		out.TotalHits += row.Hits
+		if len(out.Domains) < limit {
+			out.Domains = append(out.Domains, row)
+		}
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) SearchGlobal(query string, limit int) (*GlobalSearchResponse, error) {
+	q := strings.TrimSpace(strings.ToLower(query))
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	res := &GlobalSearchResponse{
+		Query:   strings.TrimSpace(query),
+		IPs:     []GlobalSearchIPMatch{},
+		Domains: []GlobalSearchDomainMatch{},
+	}
+	if q == "" {
+		return res, nil
+	}
+	like := "%" + q + "%"
+
+	ipRows, err := s.db.Query(`SELECT email, ip, first_seen, last_seen, hits
+		FROM client_ip_history
+		WHERE LOWER(ip) LIKE ? OR LOWER(email) LIKE ?
+		ORDER BY last_seen DESC, hits DESC
+		LIMIT ?`, like, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	for ipRows.Next() {
+		var m GlobalSearchIPMatch
+		if err := ipRows.Scan(&m.Email, &m.IP, &m.FirstSeen, &m.LastSeen, &m.Hits); err != nil {
+			_ = ipRows.Close()
+			return nil, err
+		}
+		res.IPs = append(res.IPs, m)
+	}
+	_ = ipRows.Close()
+
+	domRows, err := s.db.Query(`SELECT email, domain, outbound, SUM(hits) AS total_hits, MAX(last_seen)
+		FROM daily_domain_stats
+		WHERE LOWER(domain) LIKE ?
+		GROUP BY email, domain, outbound
+		ORDER BY total_hits DESC, MAX(last_seen) DESC
+		LIMIT ?`, like, limit)
+	if err != nil {
+		return nil, err
+	}
+	for domRows.Next() {
+		var m GlobalSearchDomainMatch
+		if err := domRows.Scan(&m.Email, &m.Domain, &m.Outbound, &m.Hits, &m.LastSeen); err != nil {
+			_ = domRows.Close()
+			return nil, err
+		}
+		res.Domains = append(res.Domains, m)
+	}
+	_ = domRows.Close()
+	return res, nil
 }

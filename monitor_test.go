@@ -45,7 +45,7 @@ func TestApplyTrafficSnapshot_SeedDeltaAndReset(t *testing.T) {
 		t.Fatalf("first poll: %v", err)
 	}
 
-	ov, err := store.GetOverview("2026-12-05")
+	ov, err := store.GetOverview("2026-12-05", 30)
 	if err != nil {
 		t.Fatalf("GetOverview: %v", err)
 	}
@@ -247,5 +247,108 @@ func TestServerAuthAndSubpathAPI(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 with cookie, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/mon-secret/api/search?q=google", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/search, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var searchOut GlobalSearchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchOut); err != nil {
+		t.Fatalf("decode search json: %v", err)
+	}
+	if len(searchOut.Domains) != 1 || searchOut.Domains[0].Domain != "google.com" {
+		t.Fatalf("unexpected search results: %+v", searchOut)
+	}
+}
+
+func TestMetadataServerStatusSearchAndDomainFilters(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, store.loc)
+
+	if err := store.ApplyTrafficSnapshot(now, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "alice", Enable: true, Up: 100, Down: 200, Total: 10000},
+		},
+	}, 60, nil); err != nil {
+		t.Fatalf("snapshot 1: %v", err)
+	}
+	if err := store.ApplyTrafficSnapshot(now.Add(20*time.Second), &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "alice", Enable: true, Up: 400, Down: 600, Total: 10000},
+		},
+	}, 60, nil); err != nil {
+		t.Fatalf("snapshot 2: %v", err)
+	}
+
+	if err := store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "alice", Group: "vip-team", Comment: "laptop"},
+	}); err != nil {
+		t.Fatalf("UpsertClientMetadata: %v", err)
+	}
+
+	st := &ServerStatus{CPU: 12.5, Uptime: 3600}
+	st.Xray.State = "running"
+	st.Xray.Version = "25.1.1"
+	st.Mem.Current = 256 * 1024 * 1024
+	st.Mem.Total = 1024 * 1024 * 1024
+	store.SetServerStatus(st)
+
+	if err := store.UpsertClientIPs(now, map[string][]ClientIPEntry{
+		"alice": {{IP: "203.0.113.10", Timestamp: now.Unix()}},
+	}); err != nil {
+		t.Fatalf("UpsertClientIPs: %v", err)
+	}
+
+	if err := store.RecordDomainHits([]DomainHit{
+		{Date: "2026-12-06", Email: "alice", Domain: "1.1.1.1:53", Outbound: "direct", UnixSec: now.Unix()},
+		{Date: "2026-12-06", Email: "alice", Domain: "ads.example.com", Outbound: "blocked", UnixSec: now.Unix() + 1},
+		{Date: "2026-12-06", Email: "alice", Domain: "www.google.com", Outbound: "direct", UnixSec: now.Unix() + 2},
+	}); err != nil {
+		t.Fatalf("RecordDomainHits: %v", err)
+	}
+
+	ov, err := store.GetOverview("2026-12-06", 14)
+	if err != nil {
+		t.Fatalf("GetOverview: %v", err)
+	}
+	if ov.ServerStatus == nil || ov.ServerStatus.Xray.State != "running" {
+		t.Fatalf("expected server status running, got %+v", ov.ServerStatus)
+	}
+	if len(ov.AvailableGroups) != 1 || ov.AvailableGroups[0] != "vip-team" {
+		t.Fatalf("unexpected groups: %+v", ov.AvailableGroups)
+	}
+	if len(ov.Clients) != 1 || ov.Clients[0].Group != "vip-team" || ov.Clients[0].Comment != "laptop" {
+		t.Fatalf("unexpected client metadata: %+v", ov.Clients)
+	}
+	if len(ov.DailySeries) != 1 || ov.DailySeries[0].Up != 300 || ov.DailySeries[0].Down != 400 {
+		t.Fatalf("unexpected daily series: %+v", ov.DailySeries)
+	}
+
+	domFiltered, err := store.GetClientDomains("alice", "2026-12-06", "", "", true, 100)
+	if err != nil {
+		t.Fatalf("GetClientDomains hideIP: %v", err)
+	}
+	if domFiltered.Total != 2 || domFiltered.TotalHits != 2 {
+		t.Fatalf("expected 2 non-IP domains, got %+v", domFiltered)
+	}
+
+	domBlocked, err := store.GetClientDomains("alice", "all", "", "blocked", true, 100)
+	if err != nil {
+		t.Fatalf("GetClientDomains blocked: %v", err)
+	}
+	if len(domBlocked.Domains) != 1 || domBlocked.Domains[0].Domain != "ads.example.com" {
+		t.Fatalf("expected ads.example.com blocked, got %+v", domBlocked.Domains)
+	}
+
+	gs, err := store.SearchGlobal("203.0.113", 20)
+	if err != nil {
+		t.Fatalf("SearchGlobal IP: %v", err)
+	}
+	if len(gs.IPs) != 1 || gs.IPs[0].Email != "alice" {
+		t.Fatalf("expected IP search match for alice, got %+v", gs)
 	}
 }

@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
+	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -15,6 +18,12 @@ func main() {
 	cfg, err := loadConfig()
 	if err != nil {
 		log.Fatalf("config error: %v", err)
+	}
+
+	if cleanupLog, err := setupLogging(cfg.LogFile); err != nil {
+		log.Fatalf("setup logging: %v", err)
+	} else if cleanupLog != nil {
+		defer cleanupLog()
 	}
 
 	store, err := OpenStore(cfg.DBPath, cfg.Location)
@@ -31,10 +40,12 @@ func main() {
 	// Seed IP cache before the first traffic sample for accurate single-IP attribution.
 	pollIPsOnce(ctx, client, store)
 	pollTrafficOnce(ctx, cfg, client, store)
+	pollMetaOnce(ctx, client, store)
+	pollServerStatusOnce(ctx, client, store)
 	pollLogOnce(cfg, store)
 
 	var wg sync.WaitGroup
-	wg.Add(4)
+	wg.Add(5)
 
 	go func() {
 		defer wg.Done()
@@ -46,6 +57,7 @@ func main() {
 				return
 			case <-t.C:
 				pollTrafficOnce(ctx, cfg, client, store)
+				pollServerStatusOnce(ctx, client, store)
 			}
 		}
 	}()
@@ -60,6 +72,20 @@ func main() {
 				return
 			case <-t.C:
 				pollIPsOnce(ctx, client, store)
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				pollMetaOnce(ctx, client, store)
 			}
 		}
 	}()
@@ -106,8 +132,8 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("xui-monitor listening on http://%s (base=%q, panel=%s, access_log=%q)",
-		cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath)
+	log.Printf("xui-monitor listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, speed_retention=%dd, domain_retention=%dd)",
+		cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath, cfg.LogFile, cfg.SpeedRetentionDays, cfg.DomainRetentionDays)
 
 	go func() {
 		<-ctx.Done()
@@ -120,6 +146,24 @@ func main() {
 		log.Fatalf("http server: %v", err)
 	}
 	wg.Wait()
+}
+
+func setupLogging(logFile string) (func(), error) {
+	log.SetFlags(log.LstdFlags)
+	if logFile == "" {
+		return nil, nil
+	}
+	if dir := filepath.Dir(logFile); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+	if err != nil {
+		return nil, err
+	}
+	log.SetOutput(io.MultiWriter(os.Stdout, f))
+	return func() { _ = f.Close() }, nil
 }
 
 func pollIPsOnce(ctx context.Context, client *XUIClient, store *Store) {
@@ -155,6 +199,29 @@ func pollTrafficOnce(ctx context.Context, cfg *Config, client *XUIClient, store 
 	if err := store.ApplyTrafficSnapshot(time.Now(), snap, cfg.BucketSeconds, seeder); err != nil {
 		log.Printf("save traffic snapshot failed: %v", err)
 	}
+}
+
+func pollMetaOnce(ctx context.Context, client *XUIClient, store *Store) {
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	list, err := client.FetchClientMetadata(reqCtx)
+	if err != nil {
+		log.Printf("poll client metadata failed: %v", err)
+		return
+	}
+	if err := store.UpsertClientMetadata(list); err != nil {
+		log.Printf("save client metadata failed: %v", err)
+	}
+}
+
+func pollServerStatusOnce(ctx context.Context, client *XUIClient, store *Store) {
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	st, err := client.FetchServerStatus(reqCtx)
+	if err != nil {
+		return
+	}
+	store.SetServerStatus(st)
 }
 
 func pollLogOnce(cfg *Config, store *Store) {

@@ -18,7 +18,7 @@ var embeddedIndexHTML []byte
 
 const authCookieName = "xui_monitor_auth"
 
-// Server serves the embedded single-page Web UI and JSON monitoring API.
+// Server serves the embedded single-page Web UI and read-only JSON monitoring API.
 type Server struct {
 	cfg   *Config
 	store *Store
@@ -39,6 +39,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/client", s.requireAuth(s.handleClientDetail))
 	mux.HandleFunc("/api/client/speed", s.requireAuth(s.handleClientSpeed))
 	mux.HandleFunc("/api/client/domains", s.requireAuth(s.handleClientDomains))
+	mux.HandleFunc("/api/search", s.requireAuth(s.handleGlobalSearch))
 	mux.HandleFunc("/", s.handleIndex)
 
 	return s.wrapMiddleware(mux)
@@ -238,7 +239,13 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	date := strings.TrimSpace(r.URL.Query().Get("date"))
-	data, err := s.store.GetOverview(date)
+	days := 30
+	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			days = n
+		}
+	}
+	data, err := s.store.GetOverview(date, days)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -318,13 +325,35 @@ func (s *Server) handleClientDomains(w http.ResponseWriter, r *http.Request) {
 	}
 	date := strings.TrimSpace(r.URL.Query().Get("date"))
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
-	limit := 200
+	outbound := strings.TrimSpace(r.URL.Query().Get("outbound"))
+	hideIP := r.URL.Query().Get("hideIp") == "1" || strings.EqualFold(r.URL.Query().Get("hideIp"), "true")
+	limit := 300
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	data, err := s.store.GetClientDomains(email, date, query, limit)
+	data, err := s.store.GetClientDomains(email, date, query, outbound, hideIP, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 60
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	data, err := s.store.SearchGlobal(q, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

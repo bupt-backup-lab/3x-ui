@@ -1,0 +1,18 @@
+# 将以下片段加入到你现有的 server { listen 443 ssl http2; server_name xuicorona.936889.xyz; ... } 块中
+# （放在 location / { ... } 之前）
+# 并将 your_secret_monitor_path 替换为你的随机子路径（与 monitor.env 中 MONITOR_BASE_PATH 一致）
+
+location = /your_secret_monitor_path {
+    return 301 https://$host/your_secret_monitor_path/;
+}
+
+location ^~ /your_secret_monitor_path/ {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Host               $host;
+    proxy_set_header X-Real-IP          $remote_addr;
+    proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto  $scheme;
+    proxy_set_header X-Forwarded-Scheme $scheme;
+    proxy_set_header X-Forwarded-Host   $host;
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=3x-ui Lightweight Traffic & History Monitor
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/xui-monitor
+EnvironmentFile=/opt/xui-monitor/monitor.env
+ExecStart=/opt/xui-monitor/xui-monitor
+Restart=always
+RestartSec=5
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

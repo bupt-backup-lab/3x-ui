@@ -274,11 +274,19 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	unixSec := now.Unix()
 	bucketTS := (unixSec / int64(bucketSeconds)) * int64(bucketSeconds)
 
-	// Update live online set in memory.
+	// Update live online set in memory (3x-ui populates OnlineTree when panelGuid is set,
+	// and falls back to OnlineEmails only when OnlineTree is empty).
 	onlineMap := make(map[string]bool, len(snap.OnlineEmails))
 	for _, email := range snap.OnlineEmails {
 		if email != "" {
 			onlineMap[email] = true
+		}
+	}
+	for _, emails := range snap.OnlineTree {
+		for _, email := range emails {
+			if email != "" {
+				onlineMap[email] = true
+			}
 		}
 	}
 	s.mu.Lock()

@@ -39,7 +39,7 @@ func TestApplyTrafficSnapshot_SeedDeltaAndReset(t *testing.T) {
 		Clients: []ClientTrafficRow{
 			{Email: "alice", Enable: true, Up: 200, Down: 800, Total: 10000},
 		},
-		OnlineEmails: []string{"alice"},
+		OnlineTree: map[string][]string{"panel-guid-1": {"alice"}},
 	}, 60, seeder)
 	if err != nil {
 		t.Fatalf("first poll: %v", err)
@@ -48,6 +48,9 @@ func TestApplyTrafficSnapshot_SeedDeltaAndReset(t *testing.T) {
 	ov, err := store.GetOverview("2026-12-05")
 	if err != nil {
 		t.Fatalf("GetOverview: %v", err)
+	}
+	if ov.OnlineClients != 1 || !ov.Clients[0].Online {
+		t.Fatalf("expected alice online via OnlineTree, got onlineClients=%d client=%+v", ov.OnlineClients, ov.Clients[0])
 	}
 	if len(ov.Clients) != 1 || ov.Clients[0].TotalUp != 1000 || ov.Clients[0].TotalDown != 5000 {
 		t.Fatalf("unexpected seeded totals: %+v", ov.Clients)

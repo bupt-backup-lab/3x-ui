@@ -21,6 +21,30 @@ type LogCursor struct {
 	Offset int64
 }
 
+// cachedClientState mirrors client_totals in memory to skip redundant SQLite writes on idle polls.
+type cachedClientState struct {
+	lastUp     int64
+	lastDown   int64
+	totalUp    int64
+	totalDown  int64
+	quotaTotal int64
+	expiryTime int64
+	enabled    int
+	lastOnline int64
+	resetCount int
+	updatedAt  int64
+	group      string
+	comment    string
+}
+
+type cachedCounts struct {
+	ipByEmail     map[string]int
+	domByEmail    map[string]int
+	uniqueIPs     int
+	uniqueDomains int
+	dirty         bool
+}
+
 // Store persists traffic, speed buckets, IP history, and domain history in SQLite.
 type Store struct {
 	db  *sql.DB
@@ -30,6 +54,9 @@ type Store struct {
 	onlineSet     map[string]bool
 	lastTrafficAt map[string]int64
 	recentIPs     map[string]map[string]int64
+	clientCache   map[string]cachedClientState
+	ipLastSeen    map[string]int64
+	counts        cachedCounts
 	serverStatus  *ServerStatus
 	lastPollAt    time.Time
 }
@@ -85,9 +112,11 @@ type ClientBatchSummary struct {
 }
 
 type DailyTrafficRow struct {
-	Date string `json:"date"`
-	Up   int64  `json:"up"`
-	Down int64  `json:"down"`
+	Date        string  `json:"date"`
+	Up          int64   `json:"up"`
+	Down        int64   `json:"down"`
+	PeakUpBps   float64 `json:"peakUpBps,omitempty"`
+	PeakDownBps float64 `json:"peakDownBps,omitempty"`
 }
 
 type IPHistoryRow struct {
@@ -136,19 +165,22 @@ type SpeedSeriesResponse struct {
 }
 
 type DomainStatRow struct {
-	Domain    string `json:"domain"`
-	Outbound  string `json:"outbound"`
-	Hits      int64  `json:"hits"`
-	FirstSeen int64  `json:"firstSeen"`
-	LastSeen  int64  `json:"lastSeen"`
+	Domain    string   `json:"domain"`
+	Outbound  string   `json:"outbound"`
+	Proto     string   `json:"proto,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Hits      int64    `json:"hits"`
+	FirstSeen int64    `json:"firstSeen"`
+	LastSeen  int64    `json:"lastSeen"`
 }
 
 type DomainListResponse struct {
-	Email     string          `json:"email"`
-	Date      string          `json:"date"`
-	Total     int             `json:"total"`
-	TotalHits int64           `json:"totalHits"`
-	Domains   []DomainStatRow `json:"domains"`
+	Email     string           `json:"email"`
+	Date      string           `json:"date"`
+	Total     int              `json:"total"`
+	TotalHits int64            `json:"totalHits"`
+	TagCounts map[string]int64 `json:"tagCounts,omitempty"`
+	Domains   []DomainStatRow  `json:"domains"`
 }
 
 type GlobalSearchIPMatch struct {
@@ -160,11 +192,13 @@ type GlobalSearchIPMatch struct {
 }
 
 type GlobalSearchDomainMatch struct {
-	Email    string `json:"email"`
-	Domain   string `json:"domain"`
-	Outbound string `json:"outbound"`
-	Hits     int64  `json:"hits"`
-	LastSeen int64  `json:"lastSeen"`
+	Email    string   `json:"email"`
+	Domain   string   `json:"domain"`
+	Outbound string   `json:"outbound"`
+	Proto    string   `json:"proto,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Hits     int64    `json:"hits"`
+	LastSeen int64    `json:"lastSeen"`
 }
 
 type GlobalSearchResponse struct {
@@ -206,12 +240,23 @@ func OpenStore(dbPath string, loc *time.Location) (*Store, error) {
 	}
 
 	s := &Store{
-		db:        db,
-		loc:       loc,
-		onlineSet: make(map[string]bool),
-		recentIPs: make(map[string]map[string]int64),
+		db:          db,
+		loc:         loc,
+		onlineSet:   make(map[string]bool),
+		recentIPs:   make(map[string]map[string]int64),
+		clientCache: make(map[string]cachedClientState),
+		ipLastSeen:  make(map[string]int64),
+		counts: cachedCounts{
+			ipByEmail:  make(map[string]int),
+			domByEmail: make(map[string]int),
+			dirty:      true,
+		},
 	}
 	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.loadCaches(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -293,11 +338,141 @@ func (s *Store) migrate() error {
 	for _, alter := range []string{
 		`ALTER TABLE client_totals ADD COLUMN client_group TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE client_totals ADD COLUMN comment TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE client_totals ADD COLUMN reset_count INTEGER NOT NULL DEFAULT 0;`,
+		`ALTER TABLE daily_domain_stats ADD COLUMN proto TEXT NOT NULL DEFAULT '';`,
 	} {
 		if _, err := s.db.Exec(alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-			return fmt.Errorf("alter client_totals: %w", err)
+			return fmt.Errorf("alter table: %w", err)
 		}
 	}
+	for _, idx := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_domain_stats_email_domain ON daily_domain_stats(email, domain);`,
+		`CREATE INDEX IF NOT EXISTS idx_domain_stats_domain ON daily_domain_stats(domain);`,
+	} {
+		if _, err := s.db.Exec(idx); err != nil {
+			return fmt.Errorf("create index: %w", err)
+		}
+	}
+	return s.normalizeStoredIPv6()
+}
+
+func (s *Store) normalizeStoredIPv6() error {
+	rows, err := s.db.Query(`SELECT email, ip, first_seen, last_seen, hits, approx_up, approx_down FROM client_ip_history WHERE ip LIKE '[%]'`)
+	if err != nil {
+		return err
+	}
+	type bracketIPRow struct {
+		email      string
+		oldIP      string
+		cleanIP    string
+		firstSeen  int64
+		lastSeen   int64
+		hits       int64
+		approxUp   int64
+		approxDown int64
+	}
+	var pending []bracketIPRow
+	for rows.Next() {
+		var r bracketIPRow
+		if err := rows.Scan(&r.email, &r.oldIP, &r.firstSeen, &r.lastSeen, &r.hits, &r.approxUp, &r.approxDown); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		r.cleanIP = normalizeClientIP(r.oldIP)
+		if r.cleanIP != "" && r.cleanIP != r.oldIP {
+			pending = append(pending, r)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(pending) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmtUpsert, err := tx.Prepare(`INSERT INTO client_ip_history (email, ip, first_seen, last_seen, hits, approx_up, approx_down)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(email, ip) DO UPDATE SET
+			first_seen = MIN(first_seen, excluded.first_seen),
+			last_seen = MAX(last_seen, excluded.last_seen),
+			hits = hits + excluded.hits,
+			approx_up = approx_up + excluded.approx_up,
+			approx_down = approx_down + excluded.approx_down`)
+	if err != nil {
+		return err
+	}
+	defer stmtUpsert.Close()
+
+	stmtDel, err := tx.Prepare(`DELETE FROM client_ip_history WHERE email = ? AND ip = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmtDel.Close()
+
+	for _, r := range pending {
+		if _, err := stmtUpsert.Exec(r.email, r.cleanIP, r.firstSeen, r.lastSeen, r.hits, r.approxUp, r.approxDown); err != nil {
+			return err
+		}
+		if _, err := stmtDel.Exec(r.email, r.oldIP); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) loadCaches() error {
+	cRows, err := s.db.Query(`SELECT email, client_group, comment, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, enabled, last_online, reset_count, updated_at FROM client_totals`)
+	if err != nil {
+		return err
+	}
+	clients := make(map[string]cachedClientState)
+	for cRows.Next() {
+		var email string
+		var st cachedClientState
+		if err := cRows.Scan(&email, &st.group, &st.comment, &st.lastUp, &st.lastDown, &st.totalUp, &st.totalDown, &st.quotaTotal, &st.expiryTime, &st.enabled, &st.lastOnline, &st.resetCount, &st.updatedAt); err != nil {
+			_ = cRows.Close()
+			return err
+		}
+		clients[email] = st
+	}
+	if err := cRows.Err(); err != nil {
+		_ = cRows.Close()
+		return err
+	}
+	_ = cRows.Close()
+
+	iRows, err := s.db.Query(`SELECT email, ip, last_seen FROM client_ip_history`)
+	if err != nil {
+		return err
+	}
+	ips := make(map[string]int64)
+	for iRows.Next() {
+		var email, ip string
+		var ts int64
+		if err := iRows.Scan(&email, &ip, &ts); err != nil {
+			_ = iRows.Close()
+			return err
+		}
+		ips[email+"\x00"+ip] = ts
+	}
+	if err := iRows.Err(); err != nil {
+		_ = iRows.Close()
+		return err
+	}
+	_ = iRows.Close()
+
+	s.mu.Lock()
+	s.clientCache = clients
+	s.ipLastSeen = ips
+	s.mu.Unlock()
 	return nil
 }
 
@@ -322,6 +497,24 @@ func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	s.mu.RLock()
+	var changed []ClientMetaRow
+	for _, r := range rows {
+		if r.Email == "" {
+			continue
+		}
+		if st, ok := s.clientCache[r.Email]; ok {
+			if st.group == r.Group && st.comment == r.Comment {
+				continue
+			}
+			changed = append(changed, r)
+		}
+	}
+	s.mu.RUnlock()
+	if len(changed) == 0 {
+		return nil
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -334,15 +527,25 @@ func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
 	}
 	defer stmt.Close()
 
-	for _, r := range rows {
-		if r.Email == "" {
-			continue
-		}
+	for _, r := range changed {
 		if _, err := stmt.Exec(r.Group, r.Comment, r.Email); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	for _, r := range changed {
+		if st, ok := s.clientCache[r.Email]; ok {
+			st.group = r.Group
+			st.comment = r.Comment
+			s.clientCache[r.Email] = st
+		}
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 // LifetimeSeeder optionally fetches historical lifetime traffic on first sight of a client.
@@ -360,8 +563,10 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 
 	nowLocal := now.In(s.loc)
 	dateStr := nowLocal.Format("2006-01-02")
+	dayStartTS := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, s.loc).Unix()
 	unixSec := now.Unix()
-	bucketTS := (unixSec / int64(bucketSeconds)) * int64(bucketSeconds)
+	step := int64(bucketSeconds)
+	bucketTS := (unixSec / step) * step
 
 	// Collect online emails from /clients/onlines, OnlineTree, and recent LastOnline signals.
 	onlineMap := make(map[string]bool, len(snap.OnlineEmails))
@@ -397,31 +602,16 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		}
 	}
 
-	type prevState struct {
-		lastUp    int64
-		lastDown  int64
-		totalUp   int64
-		totalDown int64
+	s.mu.RLock()
+	existing := make(map[string]cachedClientState, len(s.clientCache))
+	for k, v := range s.clientCache {
+		existing[k] = v
 	}
-	existing := make(map[string]prevState, len(snap.Clients))
-	rows, err := s.db.Query(`SELECT email, last_raw_up, last_raw_down, total_up, total_down FROM client_totals`)
-	if err != nil {
-		return err
+	prevPollSec := int64(0)
+	if !s.lastPollAt.IsZero() {
+		prevPollSec = s.lastPollAt.Unix()
 	}
-	for rows.Next() {
-		var email string
-		var st prevState
-		if err := rows.Scan(&email, &st.lastUp, &st.lastDown, &st.totalUp, &st.totalDown); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		existing[email] = st
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	_ = rows.Close()
+	s.mu.RUnlock()
 
 	seededTotals := make(map[string][2]int64)
 	if seeder != nil {
@@ -444,8 +634,8 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	defer func() { _ = tx.Rollback() }()
 
 	stmtTotals, err := tx.Prepare(`INSERT INTO client_totals
-		(email, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, enabled, last_online, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		(email, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, enabled, last_online, reset_count, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(email) DO UPDATE SET
 			last_raw_up=excluded.last_raw_up,
 			last_raw_down=excluded.last_raw_down,
@@ -455,6 +645,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 			expiry_time=excluded.expiry_time,
 			enabled=excluded.enabled,
 			last_online=excluded.last_online,
+			reset_count=excluded.reset_count,
 			updated_at=excluded.updated_at`)
 	if err != nil {
 		return err
@@ -488,6 +679,9 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	}
 	defer stmtIPApprox.Close()
 
+	nextCacheUpdates := make(map[string]cachedClientState)
+	trafficDeltas := make(map[string]bool)
+
 	for _, c := range snap.Clients {
 		if c.Email == "" {
 			continue
@@ -508,8 +702,13 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 					initDown = seeded[1]
 				}
 			}
-			if _, err := stmtTotals.Exec(c.Email, c.Up, c.Down, initUp, initDown, c.Total, c.ExpiryTime, enabledInt, c.LastOnline, unixSec); err != nil {
+			if _, err := stmtTotals.Exec(c.Email, c.Up, c.Down, initUp, initDown, c.Total, c.ExpiryTime, enabledInt, c.LastOnline, c.ResetCount, unixSec); err != nil {
 				return err
+			}
+			nextCacheUpdates[c.Email] = cachedClientState{
+				lastUp: c.Up, lastDown: c.Down, totalUp: initUp, totalDown: initDown,
+				quotaTotal: c.Total, expiryTime: c.ExpiryTime, enabled: enabledInt,
+				lastOnline: c.LastOnline, resetCount: c.ResetCount, updatedAt: unixSec,
 			}
 			continue
 		}
@@ -519,18 +718,76 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		newTotalUp := st.totalUp + deltaUp
 		newTotalDown := st.totalDown + deltaDown
 
-		if _, err := stmtTotals.Exec(c.Email, c.Up, c.Down, newTotalUp, newTotalDown, c.Total, c.ExpiryTime, enabledInt, c.LastOnline, unixSec); err != nil {
-			return err
+		changed := deltaUp > 0 || deltaDown > 0 ||
+			st.lastUp != c.Up || st.lastDown != c.Down ||
+			st.quotaTotal != c.Total || st.expiryTime != c.ExpiryTime ||
+			st.enabled != enabledInt || st.lastOnline != c.LastOnline ||
+			st.resetCount != c.ResetCount
+		if changed {
+			if _, err := stmtTotals.Exec(c.Email, c.Up, c.Down, newTotalUp, newTotalDown, c.Total, c.ExpiryTime, enabledInt, c.LastOnline, c.ResetCount, unixSec); err != nil {
+				return err
+			}
+			st.lastUp = c.Up
+			st.lastDown = c.Down
+			st.totalUp = newTotalUp
+			st.totalDown = newTotalDown
+			st.quotaTotal = c.Total
+			st.expiryTime = c.ExpiryTime
+			st.enabled = enabledInt
+			st.lastOnline = c.LastOnline
+			st.resetCount = c.ResetCount
+			st.updatedAt = unixSec
+			nextCacheUpdates[c.Email] = st
 		}
 
 		if deltaUp > 0 || deltaDown > 0 {
 			onlineMap[c.Email] = true
+			trafficDeltas[c.Email] = true
 			if _, err := stmtDaily.Exec(dateStr, c.Email, deltaUp, deltaDown, unixSec); err != nil {
 				return err
 			}
-			if _, err := stmtSpeed.Exec(bucketTS, c.Email, deltaUp, deltaDown); err != nil {
-				return err
+
+			clientPrevSec := prevPollSec
+			if clientPrevSec <= 0 {
+				clientPrevSec = st.updatedAt
 			}
+			// Spread traffic accumulated across a multi-bucket downtime gap to avoid fake spikes.
+			if clientPrevSec > 0 && unixSec-clientPrevSec > step*2 {
+				firstTS := ((clientPrevSec / step) + 1) * step
+				if firstTS < dayStartTS {
+					firstTS = dayStartTS
+				}
+				minStart := bucketTS - 359*step
+				if firstTS < minStart {
+					firstTS = minStart
+				}
+				n := ((bucketTS - firstTS) / step) + 1
+				if n > 1 {
+					upEach, upRem := deltaUp/n, deltaUp%n
+					downEach, downRem := deltaDown/n, deltaDown%n
+					for b := firstTS; b <= bucketTS; b += step {
+						u, d := upEach, downEach
+						if b == bucketTS {
+							u += upRem
+							d += downRem
+						}
+						if u > 0 || d > 0 {
+							if _, err := stmtSpeed.Exec(b, c.Email, u, d); err != nil {
+								return err
+							}
+						}
+					}
+				} else {
+					if _, err := stmtSpeed.Exec(bucketTS, c.Email, deltaUp, deltaDown); err != nil {
+						return err
+					}
+				}
+			} else {
+				if _, err := stmtSpeed.Exec(bucketTS, c.Email, deltaUp, deltaDown); err != nil {
+					return err
+				}
+			}
+
 			if singleIP, ok := s.singleActiveIP(c.Email, unixSec, 180); ok {
 				if _, err := stmtIPApprox.Exec(deltaUp, deltaDown, c.Email, singleIP); err != nil {
 					return err
@@ -544,19 +801,18 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	}
 
 	s.mu.Lock()
+	for email, st := range nextCacheUpdates {
+		if prev, ok := s.clientCache[email]; ok {
+			st.group = prev.group
+			st.comment = prev.comment
+		}
+		s.clientCache[email] = st
+	}
 	if s.lastTrafficAt == nil {
 		s.lastTrafficAt = make(map[string]int64)
 	}
-	// Track clients whose counters advanced in this snapshot so brief polling gaps stay online for 90s.
-	for _, c := range snap.Clients {
-		if c.Email == "" {
-			continue
-		}
-		if st, seen := existing[c.Email]; seen {
-			if calcCounterDelta(st.lastUp, c.Up) > 0 || calcCounterDelta(st.lastDown, c.Down) > 0 {
-				s.lastTrafficAt[c.Email] = unixSec
-			}
-		}
+	for email := range trafficDeltas {
+		s.lastTrafficAt[email] = unixSec
 	}
 	for email, ts := range s.lastTrafficAt {
 		if unixSec-ts <= 90 {
@@ -608,22 +864,20 @@ func (s *Store) UpsertClientIPs(now time.Time, observed map[string][]ClientIPEnt
 	nowSec := now.Unix()
 	recent := make(map[string]map[string]int64, len(observed))
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
+	s.mu.RLock()
+	knownLast := make(map[string]int64, len(s.ipLastSeen))
+	for k, v := range s.ipLastSeen {
+		knownLast[k] = v
 	}
-	defer func() { _ = tx.Rollback() }()
+	s.mu.RUnlock()
 
-	stmt, err := tx.Prepare(`INSERT INTO client_ip_history (email, ip, first_seen, last_seen, hits, approx_up, approx_down)
-		VALUES (?, ?, ?, ?, 1, 0, 0)
-		ON CONFLICT(email, ip) DO UPDATE SET
-			first_seen = MIN(first_seen, excluded.first_seen),
-			last_seen  = MAX(last_seen, excluded.last_seen),
-			hits       = CASE WHEN excluded.last_seen > client_ip_history.last_seen THEN client_ip_history.hits + 1 ELSE client_ip_history.hits END`)
-	if err != nil {
-		return err
+	type pendingIP struct {
+		email string
+		ip    string
+		ts    int64
+		isNew bool
 	}
-	defer stmt.Close()
+	var updates []pendingIP
 
 	for email, entries := range observed {
 		if email == "" || len(entries) == 0 {
@@ -631,31 +885,73 @@ func (s *Store) UpsertClientIPs(now time.Time, observed map[string][]ClientIPEnt
 		}
 		m := make(map[string]int64, len(entries))
 		for _, e := range entries {
-			if e.IP == "" {
+			cleanIP := normalizeClientIP(e.IP)
+			if cleanIP == "" {
 				continue
 			}
 			ts := e.Timestamp
+			if ts > 1_000_000_000_000 {
+				ts /= 1000
+			}
 			if ts <= 0 {
 				ts = nowSec
 			}
-			if prev, ok := m[e.IP]; !ok || ts > prev {
-				m[e.IP] = ts
-			}
-			if _, err := stmt.Exec(email, e.IP, ts, ts); err != nil {
-				return err
+			if prev, ok := m[cleanIP]; !ok || ts > prev {
+				m[cleanIP] = ts
 			}
 		}
 		if len(m) > 0 {
 			recent[email] = m
+			for cleanIP, ts := range m {
+				key := email + "\x00" + cleanIP
+				prevTS, seen := knownLast[key]
+				if !seen || ts > prevTS {
+					updates = append(updates, pendingIP{email: email, ip: cleanIP, ts: ts, isNew: !seen})
+				}
+			}
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return err
+	hasNewIP := false
+	if len(updates) > 0 {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		stmt, err := tx.Prepare(`INSERT INTO client_ip_history (email, ip, first_seen, last_seen, hits, approx_up, approx_down)
+			VALUES (?, ?, ?, ?, 1, 0, 0)
+			ON CONFLICT(email, ip) DO UPDATE SET
+				first_seen = MIN(first_seen, excluded.first_seen),
+				last_seen  = MAX(last_seen, excluded.last_seen),
+				hits       = CASE WHEN excluded.last_seen > client_ip_history.last_seen THEN client_ip_history.hits + 1 ELSE client_ip_history.hits END`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, u := range updates {
+			if _, err := stmt.Exec(u.email, u.ip, u.ts, u.ts); err != nil {
+				return err
+			}
+			if u.isNew {
+				hasNewIP = true
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
 	}
 
 	s.mu.Lock()
 	s.recentIPs = recent
+	for _, u := range updates {
+		s.ipLastSeen[u.email+"\x00"+u.ip] = u.ts
+	}
+	if hasNewIP {
+		s.counts.dirty = true
+	}
 	s.mu.Unlock()
 	return nil
 }
@@ -672,6 +968,7 @@ func (s *Store) RecordDomainHits(hits []DomainHit) error {
 		outbound string
 	}
 	type aggVal struct {
+		proto     string
 		hits      int64
 		firstSeen int64
 		lastSeen  int64
@@ -681,10 +978,13 @@ func (s *Store) RecordDomainHits(hits []DomainHit) error {
 		k := aggKey{date: h.Date, email: h.Email, domain: h.Domain, outbound: h.Outbound}
 		v, ok := grouped[k]
 		if !ok {
-			grouped[k] = &aggVal{hits: 1, firstSeen: h.UnixSec, lastSeen: h.UnixSec}
+			grouped[k] = &aggVal{proto: h.Proto, hits: 1, firstSeen: h.UnixSec, lastSeen: h.UnixSec}
 			continue
 		}
 		v.hits++
+		if h.Proto == "udp" || (v.proto == "" && h.Proto != "") {
+			v.proto = h.Proto
+		}
 		if h.UnixSec < v.firstSeen {
 			v.firstSeen = h.UnixSec
 		}
@@ -699,9 +999,10 @@ func (s *Store) RecordDomainHits(hits []DomainHit) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(`INSERT INTO daily_domain_stats (date, email, domain, outbound, hits, first_seen, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+	stmt, err := tx.Prepare(`INSERT INTO daily_domain_stats (date, email, domain, outbound, proto, hits, first_seen, last_seen)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(date, email, domain, outbound) DO UPDATE SET
+			proto = CASE WHEN daily_domain_stats.proto = 'udp' OR excluded.proto = 'udp' THEN 'udp' ELSE COALESCE(NULLIF(daily_domain_stats.proto, ''), excluded.proto) END,
 			hits = hits + excluded.hits,
 			first_seen = MIN(first_seen, excluded.first_seen),
 			last_seen = MAX(last_seen, excluded.last_seen)`)
@@ -711,11 +1012,18 @@ func (s *Store) RecordDomainHits(hits []DomainHit) error {
 	defer stmt.Close()
 
 	for k, v := range grouped {
-		if _, err := stmt.Exec(k.date, k.email, k.domain, k.outbound, v.hits, v.firstSeen, v.lastSeen); err != nil {
+		if _, err := stmt.Exec(k.date, k.email, k.domain, k.outbound, v.proto, v.hits, v.firstSeen, v.lastSeen); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	s.counts.dirty = true
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *Store) GetLogCursor(path string) (LogCursor, error) {
@@ -737,19 +1045,97 @@ func (s *Store) SaveLogCursor(c LogCursor) error {
 }
 
 func (s *Store) PruneOldData(now time.Time, speedRetentionDays, domainRetentionDays int) error {
+	pruned := false
 	if speedRetentionDays > 0 {
 		cutoff := now.AddDate(0, 0, -speedRetentionDays).Unix()
 		if _, err := s.db.Exec(`DELETE FROM speed_buckets WHERE bucket_ts < ?`, cutoff); err != nil {
 			return err
 		}
+		pruned = true
 	}
 	if domainRetentionDays > 0 {
 		cutoffDate := now.In(s.loc).AddDate(0, 0, -domainRetentionDays).Format("2006-01-02")
 		if _, err := s.db.Exec(`DELETE FROM daily_domain_stats WHERE date < ?`, cutoffDate); err != nil {
 			return err
 		}
+		s.mu.Lock()
+		s.counts.dirty = true
+		s.mu.Unlock()
+		pruned = true
+	}
+	if pruned {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(PASSIVE);`)
 	}
 	return nil
+}
+
+func (s *Store) getOverviewCounts() (ipByEmail map[string]int, domByEmail map[string]int, uniqueIPs int, uniqueDomains int, err error) {
+	s.mu.RLock()
+	if !s.counts.dirty {
+		ipCopy := make(map[string]int, len(s.counts.ipByEmail))
+		for k, v := range s.counts.ipByEmail {
+			ipCopy[k] = v
+		}
+		domCopy := make(map[string]int, len(s.counts.domByEmail))
+		for k, v := range s.counts.domByEmail {
+			domCopy[k] = v
+		}
+		uIP, uDom := s.counts.uniqueIPs, s.counts.uniqueDomains
+		s.mu.RUnlock()
+		return ipCopy, domCopy, uIP, uDom, nil
+	}
+	s.mu.RUnlock()
+
+	ipMap := make(map[string]int)
+	ipRows, err := s.db.Query(`SELECT email, COUNT(*) FROM client_ip_history GROUP BY email`)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	for ipRows.Next() {
+		var email string
+		var cnt int
+		if scanErr := ipRows.Scan(&email, &cnt); scanErr == nil {
+			ipMap[email] = cnt
+		}
+	}
+	_ = ipRows.Close()
+
+	domMap := make(map[string]int)
+	domRows, err := s.db.Query(`SELECT email, COUNT(DISTINCT domain) FROM daily_domain_stats GROUP BY email`)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	for domRows.Next() {
+		var email string
+		var cnt int
+		if scanErr := domRows.Scan(&email, &cnt); scanErr == nil {
+			domMap[email] = cnt
+		}
+	}
+	_ = domRows.Close()
+
+	var uIP, uDom int
+	_ = s.db.QueryRow(`SELECT COUNT(DISTINCT ip) FROM client_ip_history`).Scan(&uIP)
+	_ = s.db.QueryRow(`SELECT COUNT(DISTINCT domain) FROM daily_domain_stats`).Scan(&uDom)
+
+	s.mu.Lock()
+	s.counts = cachedCounts{
+		ipByEmail:     ipMap,
+		domByEmail:    domMap,
+		uniqueIPs:     uIP,
+		uniqueDomains: uDom,
+		dirty:         false,
+	}
+	ipCopy := make(map[string]int, len(ipMap))
+	for k, v := range ipMap {
+		ipCopy[k] = v
+	}
+	domCopy := make(map[string]int, len(domMap))
+	for k, v := range domMap {
+		domCopy[k] = v
+	}
+	s.mu.Unlock()
+	return ipCopy, domCopy, uIP, uDom, nil
 }
 
 func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, error) {
@@ -768,9 +1154,16 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 	}
 	s.mu.RUnlock()
 
+	ipByEmail, domByEmail, uniqueIPs, uniqueDomains, err := s.getOverviewCounts()
+	if err != nil {
+		return nil, err
+	}
+
 	out := &OverviewResponse{
 		Date:            date,
 		ServerNow:       now.Unix(),
+		UniqueIPs:       uniqueIPs,
+		UniqueDomains:   uniqueDomains,
 		ServerStatus:    s.getServerStatus(),
 		AvailableGroups: []string{},
 		DailySeries:     []DailyTrafficRow{},
@@ -791,13 +1184,9 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 			COALESCE(d.down, 0),
 			t.total_up,
 			t.total_down,
-			t.last_online,
-			COALESCE(ip_cnt.cnt, 0),
-			COALESCE(dom_cnt.cnt, 0)
+			t.last_online
 		FROM client_totals t
 		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?
-		LEFT JOIN (SELECT email, COUNT(*) AS cnt FROM client_ip_history GROUP BY email) ip_cnt ON ip_cnt.email = t.email
-		LEFT JOIN (SELECT email, COUNT(DISTINCT domain) AS cnt FROM daily_domain_stats GROUP BY email) dom_cnt ON dom_cnt.email = t.email
 		ORDER BY (COALESCE(d.up, 0) + COALESCE(d.down, 0)) DESC, (t.total_up + t.total_down) DESC, t.email ASC`, date)
 	if err != nil {
 		return nil, err
@@ -811,12 +1200,14 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		if err := rows.Scan(
 			&item.Email, &item.Group, &item.Comment, &enabledInt, &item.CurrentUp, &item.CurrentDown,
 			&item.QuotaTotal, &item.ExpiryTime, &item.TodayUp, &item.TodayDown,
-			&item.TotalUp, &item.TotalDown, &item.LastOnline, &item.IPCount, &item.DomainCount,
+			&item.TotalUp, &item.TotalDown, &item.LastOnline,
 		); err != nil {
 			return nil, err
 		}
 		item.Enabled = enabledInt != 0
 		item.Online = onlineMap[item.Email]
+		item.IPCount = ipByEmail[item.Email]
+		item.DomainCount = domByEmail[item.Email]
 		if item.Group != "" && !groupSeen[item.Group] {
 			groupSeen[item.Group] = true
 			out.AvailableGroups = append(out.AvailableGroups, item.Group)
@@ -837,9 +1228,6 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		return nil, err
 	}
 	sort.Strings(out.AvailableGroups)
-
-	_ = s.db.QueryRow(`SELECT COUNT(DISTINCT ip) FROM client_ip_history`).Scan(&out.UniqueIPs)
-	_ = s.db.QueryRow(`SELECT COUNT(DISTINCT domain) FROM daily_domain_stats`).Scan(&out.UniqueDomains)
 
 	dateRows, err := s.db.Query(`SELECT DISTINCT date FROM daily_traffic ORDER BY date DESC LIMIT 90`)
 	if err == nil {
@@ -888,19 +1276,20 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 	}
 	s.mu.RUnlock()
 
+	ipByEmail, domByEmail, _, _, err := s.getOverviewCounts()
+	if err != nil {
+		return nil, err
+	}
+
 	rows, err := s.db.Query(`
 		SELECT
 			t.email,
 			COALESCE(d.up, 0),
 			COALESCE(d.down, 0),
 			t.total_up,
-			t.total_down,
-			COALESCE(ip_cnt.cnt, 0),
-			COALESCE(dom_cnt.cnt, 0)
+			t.total_down
 		FROM client_totals t
-		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?
-		LEFT JOIN (SELECT email, COUNT(*) AS cnt FROM client_ip_history GROUP BY email) ip_cnt ON ip_cnt.email = t.email
-		LEFT JOIN (SELECT email, COUNT(DISTINCT domain) AS cnt FROM daily_domain_stats GROUP BY email) dom_cnt ON dom_cnt.email = t.email`, date)
+		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?`, date)
 	if err != nil {
 		return nil, err
 	}
@@ -909,16 +1298,22 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 	res := make(map[string]ClientBatchSummary)
 	for rows.Next() {
 		var item ClientBatchSummary
-		if err := rows.Scan(&item.Email, &item.TodayUp, &item.TodayDown, &item.TotalUp, &item.TotalDown, &item.IPCount, &item.DomainCount); err != nil {
+		if err := rows.Scan(&item.Email, &item.TodayUp, &item.TodayDown, &item.TotalUp, &item.TotalDown); err != nil {
 			return nil, err
 		}
 		item.Online = onlineMap[item.Email]
+		item.IPCount = ipByEmail[item.Email]
+		item.DomainCount = domByEmail[item.Email]
 		res[item.Email] = item
 	}
 	return res, rows.Err()
 }
 
-func (s *Store) GetClientDetail(email string) (*ClientDetailResponse, error) {
+func (s *Store) GetClientDetail(email string, bucketSeconds ...int) (*ClientDetailResponse, error) {
+	bSec := 60
+	if len(bucketSeconds) > 0 && bucketSeconds[0] >= 5 {
+		bSec = bucketSeconds[0]
+	}
 	detail := &ClientDetailResponse{
 		Email: email,
 		Daily: []DailyTrafficRow{},
@@ -951,6 +1346,39 @@ func (s *Store) GetClientDetail(email string) (*ClientDetailResponse, error) {
 		detail.Daily = append(detail.Daily, row)
 	}
 	_ = dRows.Close()
+
+	// Compute per-day peak speeds for the last 35 days from speed_buckets.
+	if len(detail.Daily) > 0 {
+		cutoffTS := time.Now().In(s.loc).AddDate(0, 0, -35).Unix()
+		pRows, err := s.db.Query(`SELECT bucket_ts, up_bytes, down_bytes FROM speed_buckets WHERE email = ? AND bucket_ts >= ?`, email, cutoffTS)
+		if err == nil {
+			type peakPair struct{ up, down float64 }
+			peaks := make(map[string]peakPair)
+			for pRows.Next() {
+				var ts, upB, downB int64
+				if pRows.Scan(&ts, &upB, &downB) == nil {
+					dt := time.Unix(ts, 0).In(s.loc).Format("2006-01-02")
+					upBps := float64(upB*8) / float64(bSec)
+					downBps := float64(downB*8) / float64(bSec)
+					cur := peaks[dt]
+					if upBps > cur.up {
+						cur.up = upBps
+					}
+					if downBps > cur.down {
+						cur.down = downBps
+					}
+					peaks[dt] = cur
+				}
+			}
+			_ = pRows.Close()
+			for i := range detail.Daily {
+				if p, ok := peaks[detail.Daily[i].Date]; ok {
+					detail.Daily[i].PeakUpBps = p.up
+					detail.Daily[i].PeakDownBps = p.down
+				}
+			}
+		}
+	}
 
 	iRows, err := s.db.Query(`SELECT ip, first_seen, last_seen, hits, approx_up, approx_down FROM client_ip_history WHERE email = ? ORDER BY last_seen DESC, hits DESC`, email)
 	if err != nil {
@@ -1061,17 +1489,19 @@ func isPureIPTarget(domain string) bool {
 	return net.ParseIP(host) != nil
 }
 
-func (s *Store) GetClientDomains(email, date, query, outbound string, hideIP bool, limit int) (*DomainListResponse, error) {
+func (s *Store) GetClientDomains(email, date, query, outbound, tag string, hideIP bool, limit int) (*DomainListResponse, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 300
 	}
 	if date == "" {
 		date = "all"
 	}
+	tag = strings.TrimSpace(strings.ToLower(tag))
 	out := &DomainListResponse{
-		Email:   email,
-		Date:    date,
-		Domains: []DomainStatRow{},
+		Email:     email,
+		Date:      date,
+		TagCounts: make(map[string]int64),
+		Domains:   []DomainStatRow{},
 	}
 
 	var args []any
@@ -1092,7 +1522,7 @@ func (s *Store) GetClientDomains(email, date, query, outbound string, hideIP boo
 	}
 	whereSQL := strings.Join(where, " AND ")
 
-	querySQL := `SELECT domain, outbound, SUM(hits) AS total_hits, MIN(first_seen), MAX(last_seen)
+	querySQL := `SELECT domain, outbound, MAX(proto) AS proto, SUM(hits) AS total_hits, MIN(first_seen), MAX(last_seen)
 		FROM daily_domain_stats
 		WHERE ` + whereSQL + `
 		GROUP BY domain, outbound
@@ -1105,10 +1535,17 @@ func (s *Store) GetClientDomains(email, date, query, outbound string, hideIP boo
 
 	for rows.Next() {
 		var row DomainStatRow
-		if err := rows.Scan(&row.Domain, &row.Outbound, &row.Hits, &row.FirstSeen, &row.LastSeen); err != nil {
+		if err := rows.Scan(&row.Domain, &row.Outbound, &row.Proto, &row.Hits, &row.FirstSeen, &row.LastSeen); err != nil {
 			return nil, err
 		}
 		if hideIP && isPureIPTarget(row.Domain) {
+			continue
+		}
+		row.Tags = ClassifyDomainTags(row.Domain, row.Outbound, row.Proto)
+		for _, t := range row.Tags {
+			out.TagCounts[t] += row.Hits
+		}
+		if tag != "" && !hasTag(row.Tags, tag) {
 			continue
 		}
 		out.Total++
@@ -1153,7 +1590,7 @@ func (s *Store) SearchGlobal(query string, limit int) (*GlobalSearchResponse, er
 	}
 	_ = ipRows.Close()
 
-	domRows, err := s.db.Query(`SELECT email, domain, outbound, SUM(hits) AS total_hits, MAX(last_seen)
+	domRows, err := s.db.Query(`SELECT email, domain, outbound, MAX(proto) AS proto, SUM(hits) AS total_hits, MAX(last_seen)
 		FROM daily_domain_stats
 		WHERE LOWER(domain) LIKE ?
 		GROUP BY email, domain, outbound
@@ -1164,10 +1601,11 @@ func (s *Store) SearchGlobal(query string, limit int) (*GlobalSearchResponse, er
 	}
 	for domRows.Next() {
 		var m GlobalSearchDomainMatch
-		if err := domRows.Scan(&m.Email, &m.Domain, &m.Outbound, &m.Hits, &m.LastSeen); err != nil {
+		if err := domRows.Scan(&m.Email, &m.Domain, &m.Outbound, &m.Proto, &m.Hits, &m.LastSeen); err != nil {
 			_ = domRows.Close()
 			return nil, err
 		}
+		m.Tags = ClassifyDomainTags(m.Domain, m.Outbound, m.Proto)
 		res.Domains = append(res.Domains, m)
 	}
 	_ = domRows.Close()

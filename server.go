@@ -280,7 +280,7 @@ func (s *Server) handleClientDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "email is required"})
 		return
 	}
-	data, err := s.store.GetClientDetail(email)
+	data, err := s.store.GetClientDetail(email, s.cfg.BucketSeconds)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -326,6 +326,7 @@ func (s *Server) handleClientDomains(w http.ResponseWriter, r *http.Request) {
 	date := strings.TrimSpace(r.URL.Query().Get("date"))
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	outbound := strings.TrimSpace(r.URL.Query().Get("outbound"))
+	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	hideIP := r.URL.Query().Get("hideIp") == "1" || strings.EqualFold(r.URL.Query().Get("hideIp"), "true")
 	limit := 300
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
@@ -333,7 +334,7 @@ func (s *Server) handleClientDomains(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	data, err := s.store.GetClientDomains(email, date, query, outbound, hideIP, limit)
+	data, err := s.store.GetClientDomains(email, date, query, outbound, tag, hideIP, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

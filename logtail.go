@@ -15,9 +15,13 @@ type DomainHit struct {
 	Date     string
 	Email    string
 	Domain   string
+	Proto    string
 	Outbound string
 	UnixSec  int64
 }
+
+// DefaultLogBatchBytes bounds a single incremental access.log read chunk to keep memory flat.
+const DefaultLogBatchBytes int64 = 4 << 20
 
 // ParseAccessLogLine parses one Xray access log line into a DomainHit.
 // Returns (hit, true) when the line contains a client email and destination.
@@ -57,7 +61,7 @@ func ParseAccessLogLine(line string, loc *time.Location) (DomainHit, bool) {
 	if email == "" || toAddr == "" {
 		return DomainHit{}, false
 	}
-	domain := normalizeTargetDomain(toAddr)
+	domain, proto := normalizeTargetDomain(toAddr)
 	if domain == "" {
 		return DomainHit{}, false
 	}
@@ -65,47 +69,57 @@ func ParseAccessLogLine(line string, loc *time.Location) (DomainHit, bool) {
 		Date:     ts.In(loc).Format("2006-01-02"),
 		Email:    email,
 		Domain:   domain,
+		Proto:    proto,
 		Outbound: outbound,
 		UnixSec:  ts.Unix(),
 	}, true
 }
 
-func normalizeTargetDomain(raw string) string {
+func normalizeTargetDomain(raw string) (string, string) {
 	s := strings.TrimSpace(strings.TrimPrefix(raw, "/"))
+	proto := ""
 	for _, prefix := range []string{"tcp:", "udp:", "unix:"} {
 		if strings.HasPrefix(s, prefix) {
+			proto = strings.TrimSuffix(prefix, ":")
 			s = strings.TrimPrefix(s, prefix)
 			break
 		}
 	}
 	if s == "" {
-		return ""
+		return "", proto
 	}
 	if host, port, err := net.SplitHostPort(s); err == nil {
 		host = strings.ToLower(strings.TrimSpace(host))
 		if host == "" {
-			return ""
+			return "", proto
 		}
 		if port != "" && port != "443" && port != "80" {
-			return host + ":" + port
+			return host + ":" + port, proto
 		}
-		return host
+		return host, proto
 	}
-	return strings.ToLower(s)
+	return strings.ToLower(strings.Trim(s, "[]")), proto
 }
 
 // TailAccessLog reads newly appended lines from path using the persisted cursor,
 // resetting the offset when Xray logs are truncated or rotated.
 func TailAccessLog(path string, cursor LogCursor, loc *time.Location) ([]DomainHit, LogCursor, error) {
+	hits, next, _, err := TailAccessLogChunk(path, cursor, loc, 0)
+	return hits, next, err
+}
+
+// TailAccessLogChunk reads up to maxBytes (unlimited if <= 0) of newly appended lines
+// from path and returns (hits, nextCursor, hasMore, err).
+func TailAccessLogChunk(path string, cursor LogCursor, loc *time.Location, maxBytes int64) ([]DomainHit, LogCursor, bool, error) {
 	if path == "" {
-		return nil, cursor, nil
+		return nil, cursor, false, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, cursor, nil
+			return nil, cursor, false, nil
 		}
-		return nil, cursor, err
+		return nil, cursor, false, err
 	}
 
 	inode := fileInode(info)
@@ -116,25 +130,30 @@ func TailAccessLog(path string, cursor LogCursor, loc *time.Location) ([]DomainH
 	}
 	if size == offset {
 		cursor.Inode = inode
-		return nil, cursor, nil
+		return nil, cursor, false, nil
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, cursor, err
+		return nil, cursor, false, err
 	}
 	defer f.Close()
 
 	if offset > 0 {
 		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return nil, cursor, err
+			return nil, cursor, false, err
 		}
 	}
 
 	reader := bufio.NewReaderSize(f, 64*1024)
 	var hits []DomainHit
 	consumed := offset
+	hasMore := false
 	for {
+		if maxBytes > 0 && (consumed-offset) >= maxBytes {
+			hasMore = consumed < size
+			break
+		}
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
 			// Wait for newline on a partially flushed final line.
@@ -150,9 +169,9 @@ func TailAccessLog(path string, cursor LogCursor, loc *time.Location) ([]DomainH
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return hits, LogCursor{Path: path, Inode: inode, Offset: consumed}, err
+			return hits, LogCursor{Path: path, Inode: inode, Offset: consumed}, false, err
 		}
 	}
 
-	return hits, LogCursor{Path: path, Inode: inode, Offset: consumed}, nil
+	return hits, LogCursor{Path: path, Inode: inode, Offset: consumed}, hasMore, nil
 }

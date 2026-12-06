@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -329,7 +330,7 @@ func TestMetadataServerStatusSearchAndDomainFilters(t *testing.T) {
 		t.Fatalf("unexpected daily series: %+v", ov.DailySeries)
 	}
 
-	domFiltered, err := store.GetClientDomains("alice", "2026-12-06", "", "", true, 100)
+	domFiltered, err := store.GetClientDomains("alice", "2026-12-06", "", "", "", true, 100)
 	if err != nil {
 		t.Fatalf("GetClientDomains hideIP: %v", err)
 	}
@@ -337,7 +338,7 @@ func TestMetadataServerStatusSearchAndDomainFilters(t *testing.T) {
 		t.Fatalf("expected 2 non-IP domains, got %+v", domFiltered)
 	}
 
-	domBlocked, err := store.GetClientDomains("alice", "all", "", "blocked", true, 100)
+	domBlocked, err := store.GetClientDomains("alice", "all", "", "blocked", "", true, 100)
 	if err != nil {
 		t.Fatalf("GetClientDomains blocked: %v", err)
 	}
@@ -371,5 +372,134 @@ func TestFetchOnlineClients(t *testing.T) {
 	}
 	if len(emails) != 2 || emails[0] != "mokakaka" || emails[1] != "Jakabo" {
 		t.Fatalf("unexpected online emails: %+v", emails)
+	}
+}
+
+func TestIPv6NormalizationAndMigration(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	dbPath := filepath.Join(t.TempDir(), "ipv6.db")
+	s, err := OpenStore(dbPath, loc)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+
+	// Simulate legacy bracketed IPv6 rows already persisted in SQLite.
+	if _, err := s.db.Exec(`INSERT INTO client_ip_history (email, ip, first_seen, last_seen, hits, approx_up, approx_down) VALUES (?, ?, 100, 200, 3, 10, 20)`,
+		"alice", "[2001:db8::1]"); err != nil {
+		t.Fatalf("seed legacy bracketed IPv6: %v", err)
+	}
+	_ = s.Close()
+
+	// Reopening runs migrate() -> normalizeStoredIPv6().
+	s2, err := OpenStore(dbPath, loc)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer s2.Close()
+
+	now := time.Now()
+	if err := s2.UpsertClientIPs(now, map[string][]ClientIPEntry{
+		"alice": {{IP: "[2001:db8:0:0::1]", Timestamp: now.Unix()}},
+	}); err != nil {
+		t.Fatalf("UpsertClientIPs: %v", err)
+	}
+
+	detail, err := s2.GetClientDetail("alice", 60)
+	if err != nil {
+		t.Fatalf("GetClientDetail: %v", err)
+	}
+	if len(detail.IPs) != 1 || detail.IPs[0].IP != "2001:db8::1" || detail.IPs[0].Hits != 4 {
+		t.Fatalf("expected merged canonical IPv6 without brackets and hits=4, got %+v", detail.IPs)
+	}
+}
+
+func TestDomainAutoTaggingAndChunkedTail(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	logPath := filepath.Join(t.TempDir(), "chunk.log")
+	lines := strings.Join([]string{
+		"2026/12/06 11:00:00.100000 from 1.2.3.4:100 accepted tcp:chatgpt.com:443 [in >> direct] email: alice",
+		"2026/12/06 11:00:01.100000 from 1.2.3.4:101 accepted tcp:gateway.icloud.com:443 [in >> direct] email: alice",
+		"2026/12/06 11:00:02.100000 from 1.2.3.4:102 accepted tcp:www.youtube.com:443 [in >> direct] email: alice",
+		"2026/12/06 11:00:03.100000 from 1.2.3.4:103 accepted udp:stun.l.google.com:19302 [in >> direct] email: alice",
+		"2026/12/06 11:00:04.100000 from 1.2.3.4:104 accepted udp:203.0.113.9:51820 [in >> direct] email: alice",
+	}, "\n") + "\n"
+	if err := os.WriteFile(logPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read with tiny chunk size so TailAccessLogChunk exercises multi-chunk pagination.
+	var allHits []DomainHit
+	cur := LogCursor{Path: logPath}
+	for i := 0; i < 10; i++ {
+		chunk, nextCur, more, err := TailAccessLogChunk(logPath, cur, loc, 180)
+		if err != nil {
+			t.Fatalf("TailAccessLogChunk %d: %v", i, err)
+		}
+		allHits = append(allHits, chunk...)
+		cur = nextCur
+		if !more {
+			break
+		}
+	}
+	if len(allHits) != 5 {
+		t.Fatalf("expected 5 chunked hits, got %d", len(allHits))
+	}
+
+	store := openTestStore(t)
+	if err := store.RecordDomainHits(allHits); err != nil {
+		t.Fatalf("RecordDomainHits: %v", err)
+	}
+
+	aiRes, err := store.GetClientDomains("alice", "2026-12-06", "", "", "ai", false, 50)
+	if err != nil {
+		t.Fatalf("GetClientDomains ai: %v", err)
+	}
+	if aiRes.Total != 1 || aiRes.Domains[0].Domain != "chatgpt.com" {
+		t.Fatalf("expected chatgpt.com under ai tag, got %+v", aiRes)
+	}
+	if aiRes.TagCounts["apple"] != 1 || aiRes.TagCounts["google"] != 2 || aiRes.TagCounts["udp-punch"] != 2 {
+		t.Fatalf("unexpected tagCounts: %+v", aiRes.TagCounts)
+	}
+
+	udpRes, err := store.GetClientDomains("alice", "2026-12-06", "", "", "udp-punch", false, 50)
+	if err != nil {
+		t.Fatalf("GetClientDomains udp-punch: %v", err)
+	}
+	if udpRes.Total != 2 {
+		t.Fatalf("expected 2 udp-punch targets, got %+v", udpRes)
+	}
+}
+
+func TestSpeedGapSpreadAndDailyPeaks(t *testing.T) {
+	store := openTestStore(t)
+	t0 := time.Date(2026, 12, 6, 10, 0, 0, 0, store.loc)
+
+	_ = store.ApplyTrafficSnapshot(t0, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{{Email: "bob", Enable: true, Up: 100, Down: 200}},
+	}, 60, nil)
+
+	// Simulate a 5-minute downtime gap (300s > 2*60s) with 500 up / 1000 down.
+	t1 := t0.Add(5 * time.Minute)
+	_ = store.ApplyTrafficSnapshot(t1, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{{Email: "bob", Enable: true, Up: 600, Down: 1200}},
+	}, 60, nil)
+
+	sp, err := store.GetClientSpeed("bob", "2026-12-06", 60, 60)
+	if err != nil {
+		t.Fatalf("GetClientSpeed: %v", err)
+	}
+	if sp.DayUp != 500 || sp.DayDown != 1000 {
+		t.Fatalf("expected exact daily sum (500,1000), got (%d,%d)", sp.DayUp, sp.DayDown)
+	}
+	if len(sp.Points) != 5 {
+		t.Fatalf("expected traffic spread across 5 buckets, got %d points: %+v", len(sp.Points), sp.Points)
+	}
+
+	detail, err := store.GetClientDetail("bob", 60)
+	if err != nil {
+		t.Fatalf("GetClientDetail: %v", err)
+	}
+	if len(detail.Daily) != 1 || detail.Daily[0].PeakDownBps <= 0 {
+		t.Fatalf("expected daily peak speed populated, got %+v", detail.Daily)
 	}
 }

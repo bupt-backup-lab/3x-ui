@@ -132,7 +132,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("xui-monitor v2.2.0 listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, speed_retention=%dd, domain_retention=%dd)",
+	log.Printf("xui-monitor v2.3.0 listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, speed_retention=%dd, domain_retention=%dd)",
 		cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath, cfg.LogFile, cfg.SpeedRetentionDays, cfg.DomainRetentionDays)
 
 	go func() {
@@ -238,20 +238,27 @@ func pollLogOnce(cfg *Config, store *Store) {
 		log.Printf("load log cursor failed: %v", err)
 		return
 	}
-	hits, nextCursor, err := TailAccessLog(cfg.AccessLogPath, cursor, cfg.Location)
-	if err != nil {
-		log.Printf("tail access log failed: %v", err)
-		return
-	}
-	if len(hits) > 0 {
-		if err := store.RecordDomainHits(hits); err != nil {
-			log.Printf("save domain hits failed: %v", err)
+	for batch := 0; batch < 16; batch++ {
+		hits, nextCursor, hasMore, err := TailAccessLogChunk(cfg.AccessLogPath, cursor, cfg.Location, DefaultLogBatchBytes)
+		if err != nil {
+			log.Printf("tail access log failed: %v", err)
 			return
 		}
-	}
-	if nextCursor.Offset != cursor.Offset || nextCursor.Inode != cursor.Inode {
-		if err := store.SaveLogCursor(nextCursor); err != nil {
-			log.Printf("save log cursor failed: %v", err)
+		if len(hits) > 0 {
+			if err := store.RecordDomainHits(hits); err != nil {
+				log.Printf("save domain hits failed: %v", err)
+				return
+			}
+		}
+		if nextCursor.Offset != cursor.Offset || nextCursor.Inode != cursor.Inode {
+			if err := store.SaveLogCursor(nextCursor); err != nil {
+				log.Printf("save log cursor failed: %v", err)
+				return
+			}
+		}
+		cursor = nextCursor
+		if !hasMore {
+			break
 		}
 	}
 }

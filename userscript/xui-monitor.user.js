@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         3x-ui 历史流量统计 & 监控增强
 // @namespace    https://github.com/MHSanaei/3x-ui
-// @version      2.2.0
-// @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(速率曲线/历史IP归属地/访问域名)，支持暗色模式且绝不修改原页面表格排版
+// @version      2.3.0
+// @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(30天速率曲线/IPv6无括号归属地/访问域名自动标签)，支持暗色模式且绝不修改原页面表格排版
 // @match        *://*/*/panel/*
 // @match        *://*/panel/*
 // @grant        GM_xmlhttpRequest
@@ -98,6 +98,68 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function normalizeIP(ip) {
+    return String(ip ?? '').trim().replace(/^\[|\]$/g, '');
+  }
+
+  const TAG_META = {
+    ai: { label: 'AI / GPT', cls: 'accent' },
+    google: { label: 'Google', cls: 'ok' },
+    apple: { label: 'Apple', cls: '' },
+    'udp-punch': { label: 'UDP打洞', cls: 'warn' },
+    telegram: { label: 'Telegram', cls: 'accent' },
+    social: { label: '社交/IM', cls: '' },
+    dns: { label: 'DNS', cls: '' },
+    blocked: { label: '已拦截', cls: 'off' },
+    ip: { label: '纯IP', cls: '' },
+  };
+  const CORE_TAG_ORDER = ['ai', 'google', 'apple', 'udp-punch', 'telegram', 'social', 'dns', 'blocked', 'ip'];
+
+  function renderTagBadges(tags, proto) {
+    const list = Array.isArray(tags) ? tags : [];
+    const html = list.map((t) => {
+      const m = TAG_META[t] || { label: t, cls: '' };
+      return `<span class="xm-tag ${m.cls}">${esc(m.label)}</span>`;
+    });
+    if (proto === 'udp' && !list.includes('udp-punch')) {
+      html.push('<span class="xm-tag">UDP</span>');
+    }
+    return html.join(' ');
+  }
+
+  const KEY_GEO_CACHE = 'xui_monitor_geo_cache_v1';
+  function getGeoCache() {
+    try {
+      return JSON.parse(storeGet(KEY_GEO_CACHE, '{}') || '{}') || {};
+    } catch {
+      return {};
+    }
+  }
+  function saveGeoCache(cache) {
+    try {
+      const keys = Object.keys(cache);
+      if (keys.length > 300) {
+        keys.slice(0, keys.length - 300).forEach((k) => delete cache[k]);
+      }
+      storeSet(KEY_GEO_CACHE, JSON.stringify(cache));
+    } catch {}
+  }
+  const geoCache = getGeoCache();
+
+  async function lookupGeoIP(rawIp) {
+    const ip = normalizeIP(rawIp);
+    if (!ip) throw new Error('无效 IP');
+    if (geoCache[ip]) return geoCache[ip];
+    const geo = await gmRequest('GET', `https://ipwho.is/${encodeURIComponent(ip)}?lang=zh-CN`);
+    if (geo && geo.success !== false) {
+      const loc = [geo.country, geo.region, geo.city, geo.connection?.isp || geo.isp].filter(Boolean).join(' · ') || '未知';
+      geoCache[ip] = loc;
+      saveGeoCache(geoCache);
+      return loc;
+    }
+    throw new Error(geo?.message || '查询失败');
   }
 
   function fmtBytes(bytes) {
@@ -476,8 +538,12 @@
       }
       .xm-tag.ok { color: #059669; border-color: rgba(5,150,105,0.4); background: rgba(5,150,105,0.12); }
       .xm-tag.off { color: #dc2626; border-color: rgba(220,38,38,0.4); background: rgba(220,38,38,0.12); }
+      .xm-tag.accent { color: #0284c7; border-color: rgba(2,132,199,0.4); background: rgba(2,132,199,0.12); }
+      .xm-tag.warn { color: #d97706; border-color: rgba(217,119,6,0.4); background: rgba(217,119,6,0.12); }
       #xm-modal.dark .xm-tag.ok { color: #34d399; }
       #xm-modal.dark .xm-tag.off { color: #f87171; }
+      #xm-modal.dark .xm-tag.accent { color: #38bdf8; }
+      #xm-modal.dark .xm-tag.warn { color: #fbbf24; }
 
       .xm-cards { display: none; flex-direction: column; gap: 10px; }
       .xm-card {
@@ -597,9 +663,11 @@
       statusText: '准备就绪',
       detailEmail: '',
       detailTab: 'traffic',
+      speedDate: '',
       domScope: 'date',
       domHideIp: false,
       domOutbound: '',
+      domTag: '',
       domQuery: '',
       editMode: 'total',
       editingRow: null,
@@ -626,12 +694,12 @@
       renderActiveTab();
     }
 
-    async function loadOverviewData() {
+    async function loadOverviewData(forceNativeHistory = false) {
       if (controller) controller.abort();
       controller = new AbortController();
       const { signal } = controller;
       const base = getBasePrefix();
-      uiState.statusText = '正在拉取客户端列表与历史归档...';
+      uiState.statusText = '正在拉取客户端列表与监控汇总...';
       if (uiState.tab === 'overview') renderActiveTab();
 
       try {
@@ -650,6 +718,41 @@
           rows = [];
           uiState.statusText = '当前面板暂无客户端';
           renderActiveTab();
+          return;
+        }
+
+        const hasMonitorSummary = Boolean(monitorRes && monitorRes.clients);
+        const needNativeFetch = forceNativeHistory || !hasMonitorSummary;
+
+        if (!needNativeFetch) {
+          // Fast path: reuse xui-monitor batch-summary instead of firing N usageHistory requests.
+          rows = clients.map((c) => {
+            const curUp = c?.traffic?.up || 0;
+            const curDown = c?.traffic?.down || 0;
+            const mon = batchSummary[c.email] || {};
+            const lifeUp = Math.max(curUp, mon.totalUp || 0);
+            const lifeDown = Math.max(curDown, mon.totalDown || 0);
+            return {
+              email: c.email || '',
+              group: c.group || '',
+              enable: c.enable ? 1 : 0,
+              limit: c.totalGB || 0,
+              currentUp: curUp,
+              currentDown: curDown,
+              currentTotal: curUp + curDown,
+              lifetimeUp: lifeUp,
+              lifetimeDown: lifeDown,
+              lifetimeTotal: lifeUp + lifeDown,
+              windowCount: 0,
+              todayTotal: (mon.todayUp || 0) + (mon.todayDown || 0),
+              ipCount: mon.ipCount || 0,
+              domainCount: mon.domainCount || 0,
+              online: Boolean(mon.online),
+              error: '',
+            };
+          });
+          uiState.statusText = `已加载 ${rows.length} 个客户端（快速汇总模式，仅 2 次请求已融合 xui-monitor）`;
+          if (uiState.tab === 'overview') renderActiveTab();
           return;
         }
 
@@ -704,7 +807,7 @@
           return r;
         }, signal);
 
-        uiState.statusText = `已加载 ${rows.length} 个客户端${monitorRes ? '（已融合 xui-monitor 实时监控）' : '（未配置监控服务 URL，仅显示面板历史）'}`;
+        uiState.statusText = `已加载 ${rows.length} 个客户端${hasMonitorSummary ? '（已同步 3x-ui 原生归档 + xui-monitor）' : '（未配置监控服务 URL，仅显示面板历史）'}`;
         if (uiState.tab === 'overview') renderActiveTab();
       } catch (err) {
         if (err?.name === 'AbortError') return;
@@ -747,22 +850,9 @@
     }
 
     function renderOverviewTab() {
-      const aliases = getAliases();
-      const list = getFilteredRows();
       const groups = [...new Set(rows.map((r) => r.group).filter(Boolean))];
-      const sumLife = list.reduce((s, r) => s + r.lifetimeTotal, 0);
-      const sumCur = list.reduce((s, r) => s + r.currentTotal, 0);
-      const sumToday = list.reduce((s, r) => s + (r.todayTotal || 0), 0);
-
       bodyEl.innerHTML = `
         <div style="font-size:12px;color:var(--xm-muted);margin-bottom:8px" id="xm-ov-progress">${esc(uiState.statusText)}</div>
-        <div class="xm-summary">
-          <div class="xm-kpi"><div class="xm-kpi-label">筛选客户端</div><div class="xm-kpi-val">${list.length} / ${rows.length}</div></div>
-          <div class="xm-kpi"><div class="xm-kpi-label">历史累计合计</div><div class="xm-kpi-val">${fmtBytes(sumLife)}</div></div>
-          <div class="xm-kpi"><div class="xm-kpi-label">当前周期已用</div><div class="xm-kpi-val">${fmtBytes(sumCur)}</div></div>
-          <div class="xm-kpi"><div class="xm-kpi-label">今日流量合计</div><div class="xm-kpi-val">${fmtBytes(sumToday)}</div></div>
-        </div>
-
         <div class="xm-toolbar">
           <div style="display:flex;gap:8px;flex-wrap:wrap;flex:1">
             <input id="xm-search" class="xm-input" placeholder="搜索邮箱 / 分组 / 本地备注..." value="${esc(uiState.search)}" style="min-width:190px;flex:0 1 260px">
@@ -777,7 +867,39 @@
               <option value="ipCount:desc" ${uiState.sortKey === 'ipCount' ? 'selected' : ''}>按 IP 数 ↓</option>
               <option value="email:asc" ${uiState.sortKey === 'email' ? 'selected' : ''}>按名称 A-Z</option>
             </select>
+            <button type="button" class="xm-btn sm" id="xm-sync-native" title="强制拉取 3x-ui 原生 usageHistory 重置周期归档">🔄 同步原生归档</button>
           </div>
+        </div>
+        <div id="xm-ov-dynamic"></div>
+      `;
+
+      document.getElementById('xm-search').oninput = (e) => { uiState.search = e.target.value; renderOverviewDynamic(); };
+      document.getElementById('xm-group').onchange = (e) => { uiState.group = e.target.value; renderOverviewDynamic(); };
+      document.getElementById('xm-sort').onchange = (e) => {
+        const [k, d] = e.target.value.split(':');
+        uiState.sortKey = k;
+        uiState.sortDir = d;
+        renderOverviewDynamic();
+      };
+      document.getElementById('xm-sync-native').onclick = () => void loadOverviewData(true);
+      renderOverviewDynamic();
+    }
+
+    function renderOverviewDynamic() {
+      const container = document.getElementById('xm-ov-dynamic');
+      if (!container) return;
+      const aliases = getAliases();
+      const list = getFilteredRows();
+      const sumLife = list.reduce((s, r) => s + r.lifetimeTotal, 0);
+      const sumCur = list.reduce((s, r) => s + r.currentTotal, 0);
+      const sumToday = list.reduce((s, r) => s + (r.todayTotal || 0), 0);
+
+      container.innerHTML = `
+        <div class="xm-summary">
+          <div class="xm-kpi"><div class="xm-kpi-label">筛选客户端</div><div class="xm-kpi-val">${list.length} / ${rows.length}</div></div>
+          <div class="xm-kpi"><div class="xm-kpi-label">历史累计合计</div><div class="xm-kpi-val">${fmtBytes(sumLife)}</div></div>
+          <div class="xm-kpi"><div class="xm-kpi-label">当前周期已用</div><div class="xm-kpi-val">${fmtBytes(sumCur)}</div></div>
+          <div class="xm-kpi"><div class="xm-kpi-label">今日流量合计</div><div class="xm-kpi-val">${fmtBytes(sumToday)}</div></div>
         </div>
 
         <div class="xm-pills">
@@ -849,16 +971,8 @@
         </div>
       `;
 
-      document.getElementById('xm-search').oninput = (e) => { uiState.search = e.target.value; renderOverviewTab(); };
-      document.getElementById('xm-group').onchange = (e) => { uiState.group = e.target.value; renderOverviewTab(); };
-      document.getElementById('xm-sort').onchange = (e) => {
-        const [k, d] = e.target.value.split(':');
-        uiState.sortKey = k;
-        uiState.sortDir = d;
-        renderOverviewTab();
-      };
-      bodyEl.querySelectorAll('[data-qf]').forEach((b) => {
-        b.onclick = () => { uiState.qf = b.dataset.qf; renderOverviewTab(); };
+      container.querySelectorAll('[data-qf]').forEach((b) => {
+        b.onclick = () => { uiState.qf = b.dataset.qf; renderOverviewDynamic(); };
       });
     }
 
@@ -911,51 +1025,98 @@
         });
 
         const inner = document.getElementById('xm-detail-inner');
+        const speedDates = daily.map((d) => d.date);
+        if (!speedDates.includes(todayDate)) speedDates.unshift(todayDate);
+        if (!uiState.speedDate || !speedDates.includes(uiState.speedDate)) {
+          uiState.speedDate = speedDates[0] || todayDate;
+        }
+
         if (uiState.detailTab === 'traffic') {
+          const selDate = uiState.speedDate;
           inner.innerHTML = `
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong style="font-size:13px">24小时速率曲线</strong>
+                <button type="button" class="xm-btn sm" id="xm-sp-prev" title="前一天">◀</button>
+                <select id="xm-sp-date" class="xm-select">
+                  ${speedDates.map((dt) => `<option value="${esc(dt)}" ${dt === selDate ? 'selected' : ''}>${esc(dt)}</option>`).join('')}
+                </select>
+                <button type="button" class="xm-btn sm" id="xm-sp-next" title="后一天">▶</button>
+              </div>
+              <div id="xm-sp-peak" class="xm-num" style="font-size:12px;color:var(--xm-muted)">加载速率...</div>
+            </div>
             <div class="xm-speed-wrap"><canvas id="xm-speed-canvas"></canvas></div>
+            <div style="font-size:12px;color:var(--xm-muted);margin:6px 0">点击下方日期行可切换查看该天的 24 小时速率曲线：</div>
             <div class="xm-table-wrap">
               <table class="xm-table">
-                <thead><tr><th>日期</th><th>上传</th><th>下载</th><th>合计</th></tr></thead>
+                <thead><tr><th>日期</th><th>上传</th><th>下载</th><th>合计</th><th>峰值 ↑ / ↓</th></tr></thead>
                 <tbody>
                   ${daily.length ? daily.map((d) => `
-                    <tr>
+                    <tr data-xm-speed-date="${esc(d.date)}" style="cursor:pointer;${d.date === selDate ? 'background:rgba(56,189,248,0.12);' : ''}">
                       <td class="xm-num">${esc(d.date)}</td>
                       <td class="xm-num">${fmtBytes(d.up)}</td>
                       <td class="xm-num">${fmtBytes(d.down)}</td>
                       <td class="xm-num"><b>${fmtBytes((d.up || 0) + (d.down || 0))}</b></td>
+                      <td class="xm-num" style="font-size:11.5px;color:var(--xm-muted)">${(d.peakUpBps || d.peakDownBps) ? `↑${fmtSpeed(d.peakUpBps)} · ↓${fmtSpeed(d.peakDownBps)}` : '-'}</td>
                     </tr>
-                  `).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--xm-muted)">暂无每日记录</td></tr>'}
+                  `).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--xm-muted)">暂无每日记录</td></tr>'}
                 </tbody>
               </table>
             </div>
           `;
-          const speed = await monitorGet(`/api/client/speed?email=${encodeURIComponent(email)}&date=${encodeURIComponent(todayDate)}&bucket=60`);
-          drawMiniSpeed(document.getElementById('xm-speed-canvas'), speed.points || []);
+          const loadSpeedForDate = async (dt) => {
+            uiState.speedDate = dt;
+            const selEl = document.getElementById('xm-sp-date');
+            if (selEl) selEl.value = dt;
+            inner.querySelectorAll('[data-xm-speed-date]').forEach((tr) => {
+              tr.style.background = tr.dataset.xmSpeedDate === dt ? 'rgba(56,189,248,0.12)' : '';
+            });
+            const speed = await monitorGet(`/api/client/speed?email=${encodeURIComponent(email)}&date=${encodeURIComponent(dt)}&bucket=60`);
+            const pk = document.getElementById('xm-sp-peak');
+            if (pk) pk.textContent = `当日 ↑${fmtBytes(speed.dayUp)} / ↓${fmtBytes(speed.dayDown)} · 峰值 ↑${fmtSpeed(speed.peakUpBps)} / ↓${fmtSpeed(speed.peakDownBps)}`;
+            drawMiniSpeed(document.getElementById('xm-speed-canvas'), speed.points || [], speed.bucketSeconds || 60);
+          };
+          document.getElementById('xm-sp-date').onchange = (e) => void loadSpeedForDate(e.target.value);
+          document.getElementById('xm-sp-prev').onclick = () => {
+            const idx = speedDates.indexOf(uiState.speedDate);
+            if (idx >= 0 && idx + 1 < speedDates.length) void loadSpeedForDate(speedDates[idx + 1]);
+          };
+          document.getElementById('xm-sp-next').onclick = () => {
+            const idx = speedDates.indexOf(uiState.speedDate);
+            if (idx > 0) void loadSpeedForDate(speedDates[idx - 1]);
+          };
+          inner.querySelectorAll('[data-xm-speed-date]').forEach((tr) => {
+            tr.onclick = () => void loadSpeedForDate(tr.dataset.xmSpeedDate);
+          });
+          await loadSpeedForDate(selDate);
         } else if (uiState.detailTab === 'ips') {
           inner.innerHTML = `
-            <div style="font-size:12px;color:var(--xm-muted);margin-bottom:8px">点击 IP 可复制；点击「查归属地」按需查询公开地理位置（不自动外发全部 IP）。</div>
+            <div style="font-size:12px;color:var(--xm-muted);margin-bottom:8px">点击 IP 可复制（IPv6 已自动去除方括号）；点击「查归属地」按需查询公开地理位置。</div>
             <div class="xm-table-wrap">
               <table class="xm-table">
                 <thead><tr><th>IP 地址</th><th>次数</th><th>近似上传</th><th>近似下载</th><th>最近活跃</th><th>归属地 / ASN</th></tr></thead>
                 <tbody>
-                  ${ips.length ? ips.map((ip) => `
+                  ${ips.length ? ips.map((ip) => {
+                    const cleanIp = normalizeIP(ip.ip);
+                    const cached = geoCache[cleanIp];
+                    return `
                     <tr>
-                      <td><span class="xm-domain-text" data-copy="${esc(ip.ip)}">${esc(ip.ip)}</span></td>
+                      <td><span class="xm-domain-text" data-copy="${esc(cleanIp)}">${esc(cleanIp)}</span></td>
                       <td class="xm-num">${ip.hits}</td>
                       <td class="xm-num">${fmtBytes(ip.approxUp)}</td>
                       <td class="xm-num">${fmtBytes(ip.approxDown)}</td>
                       <td class="xm-num">${fmtTime(ip.lastSeen)}</td>
-                      <td><button type="button" class="xm-btn sm" data-geo-ip="${esc(ip.ip)}">🔍 查归属地</button></td>
+                      <td>${cached ? `<span style="font-size:12px;color:var(--xm-muted)">${esc(cached)}</span>` : `<button type="button" class="xm-btn sm" data-geo-ip="${esc(cleanIp)}">🔍 查归属地</button>`}</td>
                     </tr>
-                  `).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--xm-muted)">暂无历史 IP</td></tr>'}
+                  `;
+                  }).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--xm-muted)">暂无历史 IP</td></tr>'}
                 </tbody>
               </table>
             </div>
           `;
         } else if (uiState.detailTab === 'domains') {
           inner.innerHTML = `
-            <div class="xm-toolbar">
+            <div class="xm-toolbar" style="margin-bottom:6px">
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                 <button type="button" class="xm-pill ${uiState.domScope === 'date' ? 'active' : ''}" id="xm-d-date">当日 (${esc(todayDate)})</button>
                 <button type="button" class="xm-pill ${uiState.domScope === 'all' ? 'active' : ''}" id="xm-d-all">全部历史</button>
@@ -971,6 +1132,7 @@
                 <button type="button" class="xm-btn sm primary" id="xm-d-go">查询</button>
               </div>
             </div>
+            <div class="xm-pills" id="xm-dom-tags"></div>
             <div id="xm-dom-list" style="color:var(--xm-muted)">加载域名记录...</div>
           `;
           const loadDom = async () => {
@@ -981,22 +1143,40 @@
             });
             if (uiState.domQuery) qs.set('q', uiState.domQuery);
             if (uiState.domOutbound) qs.set('outbound', uiState.domOutbound);
+            if (uiState.domTag) qs.set('tag', uiState.domTag);
             if (uiState.domHideIp) qs.set('hideIp', '1');
             const res = await monitorGet('/api/client/domains?' + qs.toString());
             const doms = res.domains || [];
+            const tagCounts = res.tagCounts || {};
+            const tagsBox = document.getElementById('xm-dom-tags');
+            if (tagsBox) {
+              const pills = [`<button type="button" class="xm-pill ${uiState.domTag === '' ? 'active' : ''}" data-xm-tag="">全部标签</button>`];
+              CORE_TAG_ORDER.forEach((t) => {
+                const cnt = Number(tagCounts[t] || 0);
+                if (cnt > 0 || uiState.domTag === t) {
+                  const m = TAG_META[t] || { label: t };
+                  pills.push(`<button type="button" class="xm-pill ${uiState.domTag === t ? 'active' : ''}" data-xm-tag="${esc(t)}">${esc(m.label)} (${cnt})</button>`);
+                }
+              });
+              tagsBox.innerHTML = pills.join('');
+              tagsBox.querySelectorAll('[data-xm-tag]').forEach((b) => {
+                b.onclick = () => { uiState.domTag = b.dataset.xmTag; void loadDom(); };
+              });
+            }
             document.getElementById('xm-dom-list').innerHTML = `
               <div class="xm-table-wrap">
                 <table class="xm-table">
-                  <thead><tr><th>目标域名 / 地址</th><th>出站</th><th>次数</th><th>最近访问</th></tr></thead>
+                  <thead><tr><th>目标域名 / 地址</th><th>标签 / 协议</th><th>出站</th><th>次数</th><th>最近访问</th></tr></thead>
                   <tbody>
                     ${doms.length ? doms.map((d) => `
                       <tr>
                         <td><span class="xm-domain-text" data-copy="${esc(d.domain)}">${esc(d.domain).replace(/\./g, '.<wbr>')}</span></td>
+                        <td>${renderTagBadges(d.tags, d.proto) || '<span style="color:var(--xm-muted)">-</span>'}</td>
                         <td><span class="xm-tag ${d.outbound === 'blocked' ? 'off' : ''}">${esc(d.outbound)}</span></td>
                         <td class="xm-num">${d.hits}</td>
                         <td class="xm-num">${fmtTime(d.lastSeen)}</td>
                       </tr>
-                    `).join('') : '<tr><td colspan="4" style="text-align:center;color:var(--xm-muted)">暂无域名记录</td></tr>'}
+                    `).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--xm-muted)">暂无域名记录</td></tr>'}
                   </tbody>
                 </table>
               </div>
@@ -1004,9 +1184,12 @@
           };
           document.getElementById('xm-d-date').onclick = () => { uiState.domScope = 'date'; renderDetailTab(); };
           document.getElementById('xm-d-all').onclick = () => { uiState.domScope = 'all'; renderDetailTab(); };
-          document.getElementById('xm-d-hideip').onchange = (e) => { uiState.domHideIp = e.target.checked; loadDom(); };
-          document.getElementById('xm-d-out').onchange = (e) => { uiState.domOutbound = e.target.value; loadDom(); };
-          document.getElementById('xm-d-go').onclick = () => { uiState.domQuery = document.getElementById('xm-d-q').value.trim(); loadDom(); };
+          document.getElementById('xm-d-hideip').onchange = (e) => { uiState.domHideIp = e.target.checked; void loadDom(); };
+          document.getElementById('xm-d-out').onchange = (e) => { uiState.domOutbound = e.target.value; void loadDom(); };
+          document.getElementById('xm-d-go').onclick = () => { uiState.domQuery = document.getElementById('xm-d-q').value.trim(); void loadDom(); };
+          document.getElementById('xm-d-q').onkeydown = (e) => {
+            if (e.key === 'Enter') { uiState.domQuery = e.target.value.trim(); void loadDom(); }
+          };
           await loadDom();
         }
       } catch (err) {
@@ -1014,7 +1197,27 @@
       }
     }
 
-    function drawMiniSpeed(canvas, points) {
+    function expandMiniSpeedGaps(points, stepSec) {
+      if (!points || points.length < 2) return points || [];
+      const out = [];
+      for (let i = 0; i < points.length; i++) {
+        const cur = points[i];
+        if (i > 0) {
+          const prev = points[i - 1];
+          const gap = cur.t - prev.t;
+          if (gap > stepSec * 1.5) {
+            out.push({ t: prev.t + stepSec, upBps: 0, downBps: 0 });
+            if (gap > stepSec * 2.5) {
+              out.push({ t: cur.t - stepSec, upBps: 0, downBps: 0 });
+            }
+          }
+        }
+        out.push(cur);
+      }
+      return out;
+    }
+
+    function drawMiniSpeed(canvas, points, stepSec = 60) {
       if (!canvas) return;
       const rect = canvas.parentElement.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
@@ -1024,15 +1227,17 @@
       canvas.height = h * dpr;
       const ctx = canvas.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
       if (!points.length) {
         ctx.fillStyle = '#94a3b8';
         ctx.font = '13px sans-serif';
         ctx.fillText('当日暂无采样速率数据', 12, 90);
         return;
       }
+      const plotPoints = expandMiniSpeedGaps(points, stepSec || 60);
       const padL = 62, padR = 12, padT = 12, padB = 22;
       const plotW = w - padL - padR, plotH = h - padT - padB;
-      const maxY = Math.max(1024, ...points.map((p) => Math.max(p.upBps || 0, p.downBps || 0)));
+      const maxY = Math.max(1024, ...plotPoints.map((p) => Math.max(p.upBps || 0, p.downBps || 0)));
       ctx.strokeStyle = 'rgba(148,163,184,0.22)';
       ctx.fillStyle = '#94a3b8';
       ctx.font = '11px monospace';
@@ -1041,12 +1246,12 @@
         ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
         ctx.fillText(fmtSpeed(maxY * (1 - i / 2)), 4, y + 4);
       }
-      const t0 = points[0].t, t1 = Math.max(t0 + 60, points[points.length - 1].t);
+      const t0 = plotPoints[0].t, t1 = Math.max(t0 + (stepSec || 60), plotPoints[plotPoints.length - 1].t);
       const xOf = (t) => padL + ((t - t0) / (t1 - t0)) * plotW;
       const yOf = (v) => padT + plotH - (v / maxY) * plotH;
       const line = (key, color) => {
         ctx.beginPath();
-        points.forEach((p, idx) => idx === 0 ? ctx.moveTo(xOf(p.t), yOf(p[key] || 0)) : ctx.lineTo(xOf(p.t), yOf(p[key] || 0)));
+        plotPoints.forEach((p, idx) => idx === 0 ? ctx.moveTo(xOf(p.t), yOf(p[key] || 0)) : ctx.lineTo(xOf(p.t), yOf(p[key] || 0)));
         ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
       };
       line('downBps', '#38bdf8');
@@ -1234,15 +1439,14 @@
         geoBtn.disabled = true;
         geoBtn.textContent = '查询中...';
         try {
-          const geo = await gmRequest('GET', `https://ipwho.is/${encodeURIComponent(ip)}?lang=zh-CN`);
-          if (geo && geo.success !== false) {
-            const loc = [geo.country, geo.region, geo.city, geo.connection?.isp || geo.isp].filter(Boolean).join(' · ');
-            geoBtn.replaceWith(document.createTextNode(loc || '未知'));
-          } else {
-            geoBtn.textContent = geo?.message || '查询失败';
-          }
-        } catch {
-          geoBtn.textContent = '请求失败';
+          const loc = await lookupGeoIP(ip);
+          geoBtn.replaceWith(Object.assign(document.createElement('span'), {
+            style: 'font-size:12px;color:var(--xm-muted)',
+            textContent: loc,
+          }));
+        } catch (err) {
+          geoBtn.disabled = false;
+          geoBtn.textContent = err?.message || '查询失败';
         }
         return;
       }

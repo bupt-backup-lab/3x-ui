@@ -241,7 +241,7 @@ func decodeClientIPEntries(raw json.RawMessage) []ClientIPEntry {
 	if err := json.Unmarshal(raw, &entries); err == nil && len(entries) > 0 {
 		out := make([]ClientIPEntry, 0, len(entries))
 		for _, e := range entries {
-			if ip := strings.TrimSpace(e.IP); ip != "" {
+			if ip := normalizeClientIP(e.IP); ip != "" {
 				out = append(out, ClientIPEntry{IP: ip, Timestamp: e.Timestamp})
 			}
 		}
@@ -253,7 +253,7 @@ func decodeClientIPEntries(raw json.RawMessage) []ClientIPEntry {
 	if err := json.Unmarshal(raw, &plain); err == nil && len(plain) > 0 {
 		out := make([]ClientIPEntry, 0, len(plain))
 		for _, ip := range plain {
-			if s := strings.TrimSpace(ip); s != "" {
+			if s := normalizeClientIP(ip); s != "" {
 				out = append(out, ClientIPEntry{IP: s})
 			}
 		}

@@ -508,14 +508,18 @@
       ai: { label: 'AI / GPT', cls: 'accent' },
       google: { label: 'Google', cls: 'ok' },
       apple: { label: 'Apple', cls: 'muted' },
-      'udp-punch': { label: 'UDP打洞', cls: 'warn' },
+      microsoft: { label: '微软', cls: 'accent' },
+      dev: { label: '开发/GitHub', cls: 'ok' },
       telegram: { label: 'Telegram', cls: 'accent' },
       social: { label: '社交/IM', cls: 'muted' },
+      cn: { label: '国内/微信QQ', cls: 'warn' },
+      mail: { label: '邮箱', cls: 'muted' },
+      'udp-punch': { label: 'UDP打洞', cls: 'warn' },
       dns: { label: 'DNS', cls: 'muted' },
       blocked: { label: '已拦截', cls: 'err' },
       ip: { label: '纯IP', cls: 'muted' },
     };
-    const CORE_TAG_ORDER = ['ai', 'google', 'apple', 'udp-punch', 'telegram', 'social', 'dns', 'blocked', 'ip'];
+    const CORE_TAG_ORDER = ['ai', 'google', 'apple', 'microsoft', 'dev', 'telegram', 'social', 'cn', 'mail', 'udp-punch', 'dns', 'blocked', 'ip'];
 
     function normalizeIP(ip) {
       return String(ip ?? '').trim().replace(/^\[|\]$/g, '');
@@ -1467,12 +1471,21 @@
 
     $('exportOverviewBtn').onclick = () => {
       const list = filteredClients();
+      const toGB = (b) => ((Number(b || 0)) / (1024 ** 3)).toFixed(2);
+      const toMB = (b) => ((Number(b || 0)) / (1024 ** 2)).toFixed(2);
       exportCSV(`xui-monitor-${state.date || 'overview'}.csv`,
-        ['客户端', '分组', '备注', '状态', '在线', '今日上传', '今日下载', '累计上传', '累计下载', '配额', '历史IP数', '域名数', '最近在线'],
-        list.map(c => [
-          c.email, c.group || '', c.comment || '', c.enabled === false ? '禁用' : '启用', c.online ? '在线' : '离线',
-          c.todayUp, c.todayDown, c.totalUp, c.totalDown, c.quotaTotal || 0, c.ipCount, c.domainCount, c.lastOnline || ''
-        ]));
+        ['客户端', '分组', '备注', '状态', '在线', '今日合计(MB)', '累计总计(GB)', '当前周期(GB)', '配额(GB)', '配额使用率', '历史IP数', '域名数', '最近在线', '今日上传(B)', '今日下载(B)', '累计上传(B)', '累计下载(B)'],
+        list.map(c => {
+          const todaySum = (c.todayUp || 0) + (c.todayDown || 0);
+          const totalSum = (c.totalUp || 0) + (c.totalDown || 0);
+          const curSum = (c.currentUp || 0) + (c.currentDown || 0);
+          const pct = c.quotaTotal > 0 ? ((curSum / c.quotaTotal) * 100).toFixed(1) + '%' : '不限';
+          return [
+            c.email, c.group || '', c.comment || '', c.enabled === false ? '禁用' : '启用', c.online ? '在线' : '离线',
+            toMB(todaySum), toGB(totalSum), toGB(curSum), c.quotaTotal > 0 ? toGB(c.quotaTotal) : '不限', pct,
+            c.ipCount, c.domainCount, fmtTime(c.lastOnline), c.todayUp, c.todayDown, c.totalUp, c.totalDown
+          ];
+        }));
     };
 
     $('globalSearchBtn').onclick = runGlobalSearch;

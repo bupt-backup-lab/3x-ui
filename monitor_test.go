@@ -503,3 +503,45 @@ func TestSpeedGapSpreadAndDailyPeaks(t *testing.T) {
 		t.Fatalf("expected daily peak speed populated, got %+v", detail.Daily)
 	}
 }
+
+func TestExtendedDomainTaggingRules(t *testing.T) {
+	// UDP:443 (QUIC) must NOT be misclassified as udp-punch.
+	quicTags := ClassifyDomainTags("104.18.10.118", "direct", "udp")
+	if hasTag(quicTags, "udp-punch") || !hasTag(quicTags, "ip") {
+		t.Fatalf("QUIC udp:443 should not get udp-punch tag, got %v", quicTags)
+	}
+
+	// Bracketed IPv6:3478 from logtail and legacy unbracketed IPv6:3478 both get udp-punch.
+	hit, ok := ParseAccessLogLine("2026/12/06 12:00:00 from 1.2.3.4:100 accepted udp:[2607:f740:50::ca4]:3478 [in >> direct] email: alice", time.UTC)
+	if !ok || hit.Domain != "[2607:f740:50::ca4]:3478" {
+		t.Fatalf("unexpected IPv6+port parse result: ok=%v hit=%+v", ok, hit)
+	}
+	if tags := ClassifyDomainTags(hit.Domain, hit.Outbound, hit.Proto); !hasTag(tags, "udp-punch") {
+		t.Fatalf("expected udp-punch for bracketed IPv6:3478, got %v", tags)
+	}
+	if tags := ClassifyDomainTags("2607:f740:50::ca4:3478", "direct", ""); !hasTag(tags, "udp-punch") {
+		t.Fatalf("expected udp-punch for legacy unbracketed IPv6:3478, got %v", tags)
+	}
+
+	// New ecosystem tags: microsoft, dev, cn, mail, apple CN & 17/8.
+	cases := []struct {
+		domain string
+		want   string
+	}{
+		{"v10.events.data.microsoft.com", "microsoft"},
+		{"desktop.docker.com", "dev"},
+		{"api.github.com", "dev"},
+		{"gateway.icloud.com.cn", "apple"},
+		{"gateway.icloud.com.cn", "cn"},
+		{"17.253.82.71", "apple"},
+		{"appleimap.163.com:993", "mail"},
+		{"appleimap.163.com:993", "cn"},
+		{"daily-cloudcode-pa.googleapis.com", "ai"},
+	}
+	for _, tc := range cases {
+		got := ClassifyDomainTags(tc.domain, "direct", "tcp")
+		if !hasTag(got, tc.want) {
+			t.Errorf("ClassifyDomainTags(%q) = %v, want tag %q", tc.domain, got, tc.want)
+		}
+	}
+}

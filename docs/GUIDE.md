@@ -90,13 +90,17 @@
 
 | 标签 ID | 界面展示 | 匹配规则说明 |
 | --- | --- | --- |
-| `ai` | **AI / GPT** | OpenAI (`openai.com`, `chatgpt.com`, `oaistatic.com`, `oaiusercontent.com`)、Anthropic/Claude、Gemini/AI Studio、Perplexity、xAI/Grok、Cursor、DeepSeek、Copilot、Poe、HuggingFace、Midjourney 等 |
-| `google` | **Google** | `google.com`、`googleapis.com`、`gstatic.com`、`googlevideo.com`、`youtube.com`、`youtu.be`、`ytimg.com`、`gvt1.com`、`android.com`、`1e100.net` 等 |
-| `apple` | **Apple** | `apple.com`、`icloud.com`、`icloud-content.com`、`mzstatic.com`、`itunes.com`、`cdn-apple.com`、`aaplimg.com`、`apple-dns.net`、`me.com` 等 |
-| `udp-punch` | **UDP打洞** | STUN/TURN/WebRTC 端口（`3478`、`5349`、`19302`–`19309`）、特征域名（`stun.*` / `turn.*` / `ice.*`）、或 `udp:` 协议且非 `53`/`853`/`443`/`80`/`123` 端口的 P2P/打洞流量 |
+| `ai` | **AI / GPT** | OpenAI (`openai.com`, `chatgpt.com`, `oaistatic.com`, `oaiusercontent.com`)、Anthropic/Claude、Gemini/AI Studio/CloudCode、Meta AI、沉浸式翻译、Perplexity、xAI/Grok、Cursor、DeepSeek、Copilot、Context7 等 |
+| `google` | **Google** | `google.com`、`googleapis.com`、`gstatic.com`、`googlevideo.com`、`youtube.com`、`youtu.be`、`ytimg.com`、`gvt1.com`、`pki.goog`、`1e100.net` 等 |
+| `apple` | **Apple** | `apple.com`、`apple.cn`、`icloud.com`、`icloud.com.cn`、`icloud-content.com`、`mzstatic.com`、`itunes.com`、`cdn-apple.com`、`apple-relay.*` 及 Apple `17.0.0.0/8` IP 段 |
+| `microsoft` | **微软** | `microsoft.com`、`microsoftonline.com`、`live.com`、`office.com`、`bing.com`、`msn.com`、`windows.com`、`windowsupdate.com`、`azure.com`、`msftconnecttest.com`、`clarity.ms` 等 |
+| `dev` | **开发/GitHub** | `github.com`、`githubusercontent.com`、`docker.com`、`npmjs.org`、`pypi.org`、`gitlab.com`、`supabase.co`、`jsdelivr.net`、`unpkg.com`、`sentry.io` 等 |
 | `telegram` | **Telegram** | `telegram.org`、`t.me`、`tdesktop.com`、`telegra.ph`、`telesco.pe` 及官方 DC IPv4/IPv6 CIDR 段 |
-| `social` | **社交/IM** | WhatsApp、Facebook/Instagram/Threads、Discord、Twitter/X、TikTok 等 |
-| `dns` | **DNS** | `53`/`853` 端口、常见 DoH 域名（`dns.google`、`cloudflare-dns.com`、`dns.quad9.net` 等）及 `1.1.1.1`/`8.8.8.8`/`9.9.9.9` 等公共 DNS IP |
+| `social` | **社交/IM** | WhatsApp、Facebook/Instagram/Threads/Meta、Discord、Twitter/X、TikTok、Signal 等 |
+| `cn` | **国内/微信QQ** | `*.cn`（如 `.com.cn`）、腾讯/微信/QQ（`qq.com`、`wechatos.net`）、网易（`163.com`、`126.net`）、百度、B站、阿里云/华为云等（可用于快速排查客户端是否误走全局代理） |
+| `mail` | **邮箱** | 常见邮箱协议端口（`110`/`143`/`465`/`587`/`993`/`995`）、`imap.*`/`smtp.*`/`mail.*`、`proton.me`、`exmail.wechatos.net` 等 |
+| `udp-punch` | **UDP打洞** | STUN/TURN/WebRTC 端口（`3478`、`5349`、`19302`–`19309` 含 IPv6）、特征域名（`stun.*` / `turn.*` / `ice.*`）、或带显式非标准端口的 `udp:` 流量（自动排除 UDP:443 QUIC 与 DNS/NTP） |
+| `dns` | **DNS** | `53`/`853` 端口、常见 DoH 域名（`dns.google`、`cloudflare-dns.com`、`dns.cloudflare.com` 等）及 `1.1.1.1`/`8.8.8.8`/`9.9.9.9` 等公共 DNS IP |
 | `blocked` | **已拦截** | `outbound == "blocked"` 的拦截记录 |
 | `ip` | **纯IP** | 目标本身为 IPv4/IPv6 地址（未嗅探出域名或直连 IP） |
 

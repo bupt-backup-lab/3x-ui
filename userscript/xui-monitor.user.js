@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         3x-ui 历史流量统计 & 监控增强
 // @namespace    https://github.com/MHSanaei/3x-ui
-// @version      2.3.0
+// @version      2.3.1
 // @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(30天速率曲线/IPv6无括号归属地/访问域名自动标签)，支持暗色模式且绝不修改原页面表格排版
 // @match        *://*/*/panel/*
 // @match        *://*/panel/*
@@ -108,14 +108,18 @@
     ai: { label: 'AI / GPT', cls: 'accent' },
     google: { label: 'Google', cls: 'ok' },
     apple: { label: 'Apple', cls: '' },
-    'udp-punch': { label: 'UDP打洞', cls: 'warn' },
+    microsoft: { label: '微软', cls: 'accent' },
+    dev: { label: '开发/GitHub', cls: 'ok' },
     telegram: { label: 'Telegram', cls: 'accent' },
     social: { label: '社交/IM', cls: '' },
+    cn: { label: '国内/微信QQ', cls: 'warn' },
+    mail: { label: '邮箱', cls: '' },
+    'udp-punch': { label: 'UDP打洞', cls: 'warn' },
     dns: { label: 'DNS', cls: '' },
     blocked: { label: '已拦截', cls: 'off' },
     ip: { label: '纯IP', cls: '' },
   };
-  const CORE_TAG_ORDER = ['ai', 'google', 'apple', 'udp-punch', 'telegram', 'social', 'dns', 'blocked', 'ip'];
+  const CORE_TAG_ORDER = ['ai', 'google', 'apple', 'microsoft', 'dev', 'telegram', 'social', 'cn', 'mail', 'udp-punch', 'dns', 'blocked', 'ip'];
 
   function renderTagBadges(tags, proto) {
     const list = Array.isArray(tags) ? tags : [];
@@ -591,7 +595,7 @@
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button type="button" class="xm-btn sm" id="xm-theme-toggle">🌙 暗色</button>
             <button type="button" class="xm-btn sm" id="xm-refresh-all">↻ 刷新</button>
-            <button type="button" class="xm-btn sm" id="xm-export-csv">⬇ CSV</button>
+            <button type="button" class="xm-btn sm" id="xm-open-web" title="在新标签页打开完整监控面板">↗ 独立面板</button>
             <button type="button" class="xm-btn sm" id="xm-close">✕ 关闭</button>
           </div>
         </div>
@@ -941,8 +945,8 @@
                   <td class="xm-num">${r.ipCount} IP · ${r.domainCount} 域</td>
                   <td style="white-space:nowrap">
                     <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
-                    <button type="button" class="xm-btn sm primary" data-open-detail="${esc(r.email)}">📈 监控</button>
                     <button type="button" class="xm-btn sm" data-alias-email="${esc(r.email)}" title="设置本地备注(仅保存在当前浏览器)">🏷 备注</button>
+                    <button type="button" class="xm-btn sm primary" data-open-detail="${esc(r.email)}">📈 监控</button>
                   </td>
                 </tr>
               `).join('') : '<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--xm-muted)">暂无数据</td></tr>'}
@@ -955,8 +959,9 @@
             <div class="xm-card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
                 <div><strong>${esc(r.email)}</strong> ${aliases[r.email] ? `<span class="xm-tag">${esc(aliases[r.email])}</span>` : ''}</div>
-                <div style="display:flex;gap:5px">
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
                   <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
+                  <button type="button" class="xm-btn sm" data-alias-email="${esc(r.email)}">🏷 备注</button>
                   <button type="button" class="xm-btn sm primary" data-open-detail="${esc(r.email)}">📈 监控</button>
                 </div>
               </div>
@@ -1367,15 +1372,14 @@
     backdrop.onclick = (e) => { if (e.target === backdrop) backdrop.classList.remove('open'); };
     document.getElementById('xm-refresh-all').onclick = () => void loadOverviewData();
 
-    document.getElementById('xm-export-csv').onclick = () => {
-      const list = getFilteredRows();
-      const headers = ['Email', 'Group', 'Enabled', 'LifetimeBytes', 'CurrentBytes', 'QuotaBytes', 'TodayBytes', 'IPCount', 'DomainCount'];
-      const escCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-      const csv = [headers.join(','), ...list.map((r) => [r.email, r.group, r.enable, r.lifetimeTotal, r.currentTotal, r.limit, r.todayTotal, r.ipCount, r.domainCount].map(escCell).join(','))].join('\n');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' }));
-      a.download = `3x-ui-clients-${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
+    document.getElementById('xm-open-web').onclick = () => {
+      const { url } = getMonitorCfg();
+      if (!url) {
+        showToast('请先配置 xui-monitor 服务地址');
+        setTab('settings');
+        return;
+      }
+      window.open(url + '/', '_blank', 'noopener');
     };
 
     modal.querySelectorAll('#xm-main-tabs .xm-tab').forEach((t) => {

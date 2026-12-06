@@ -94,6 +94,9 @@ func normalizeTargetDomain(raw string) (string, string) {
 			return "", proto
 		}
 		if port != "" && port != "443" && port != "80" {
+			if strings.Contains(host, ":") {
+				return "[" + host + "]:" + port, proto
+			}
 			return host + ":" + port, proto
 		}
 		return host, proto

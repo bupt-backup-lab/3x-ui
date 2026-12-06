@@ -1481,11 +1481,7 @@ func (s *Store) GetClientSpeed(email, date string, baseBucketSeconds, displayBuc
 }
 
 func isPureIPTarget(domain string) bool {
-	host := strings.TrimSpace(domain)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.Trim(host, "[]")
+	host, _ := splitHostPortLoose(domain)
 	return net.ParseIP(host) != nil
 }
 

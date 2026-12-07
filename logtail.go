@@ -14,6 +14,7 @@ import (
 type DomainHit struct {
 	Date     string
 	Email    string
+	ClientIP string
 	Domain   string
 	Proto    string
 	Outbound string
@@ -46,11 +47,15 @@ func ParseAccessLogLine(line string, loc *time.Location) (DomainHit, bool) {
 		}
 	}
 
-	var toAddr, outbound, email string
+	var srcAddr, toAddr, outbound, email string
+	accepted := false
 	for i := 2; i < len(parts); i++ {
 		p := parts[i]
 		switch {
+		case p == "from" && i+1 < len(parts):
+			srcAddr = parts[i+1]
 		case (p == "accepted" || p == "rejected") && i+1 < len(parts):
+			accepted = p == "accepted"
 			toAddr = parts[i+1]
 		case p == "email:" && i+1 < len(parts):
 			email = strings.TrimSpace(parts[i+1])
@@ -65,14 +70,35 @@ func ParseAccessLogLine(line string, loc *time.Location) (DomainHit, bool) {
 	if domain == "" {
 		return DomainHit{}, false
 	}
+	clientIP := ""
+	if accepted && srcAddr != "" {
+		clientIP = parseSourceClientIP(srcAddr)
+	}
 	return DomainHit{
 		Date:     ts.In(loc).Format("2006-01-02"),
 		Email:    email,
+		ClientIP: clientIP,
 		Domain:   domain,
 		Proto:    proto,
 		Outbound: outbound,
 		UnixSec:  ts.Unix(),
 	}, true
+}
+
+func parseSourceClientIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "unix:") {
+		return ""
+	}
+	for _, prefix := range []string{"tcp:", "udp:"} {
+		s = strings.TrimPrefix(s, prefix)
+	}
+	clean := normalizeClientIP(s)
+	ip := net.ParseIP(clean)
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return ""
+	}
+	return ip.String()
 }
 
 func normalizeTargetDomain(raw string) (string, string) {

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         3x-ui 历史流量统计 & 监控增强
 // @namespace    https://github.com/MHSanaei/3x-ui
-// @version      2.3.1
-// @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(30天速率曲线/IPv6无括号归属地/访问域名自动标签)，支持暗色模式且绝不修改原页面表格排版
+// @version      2.4.0
+// @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(24h速率时间标尺/当前同时使用IP/IP与域名卡片式排版/自动标签)，支持暗色模式且绝不修改原页面表格排版
 // @match        *://*/*/panel/*
 // @match        *://*/panel/*
 // @grant        GM_xmlhttpRequest
@@ -35,6 +35,9 @@
 
   let cachedCsrfToken = null;
   let batchSummary = {};
+  let batchActiveUniqueIps = 0;
+  let batchActiveWindowSec = 180;
+  let batchActiveIpList = [];
   let rows = [];
   let controller = null;
 
@@ -562,8 +565,94 @@
         #xm-fab { right: 14px; bottom: 14px; padding: 8px 14px; font-size: 12.5px; }
       }
 
-      .xm-speed-wrap { height: 190px; width: 100%; margin: 8px 0 12px; }
-      .xm-speed-wrap canvas { width: 100%; height: 100%; display: block; }
+      .xm-speed-wrap { position: relative; height: 210px; width: 100%; margin: 8px 0 12px; }
+      .xm-speed-wrap canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; }
+      .xm-speed-crosshair {
+        position: absolute; top: 12px; bottom: 26px; width: 1px;
+        background: #fbbf24; opacity: 0.8; pointer-events: none; display: none;
+      }
+      .xm-speed-tip {
+        position: absolute; z-index: 20; pointer-events: none; display: none;
+        background: var(--xm-bg-2); color: var(--xm-text); border: 1px solid var(--xm-border);
+        border-radius: 7px; padding: 5px 8px; font-size: 11.5px; line-height: 1.45;
+        font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25); white-space: nowrap;
+      }
+
+      /* Non-squished IP & Domain card/list layouts */
+      .xm-ip-section { margin-bottom: 14px; }
+      .xm-ip-head {
+        display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+        gap: 6px 10px; margin-bottom: 8px;
+      }
+      .xm-ip-title {
+        font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+      }
+      .xm-ip-list { display: flex; flex-direction: column; gap: 8px; }
+      .xm-ip-card {
+        border: 1px solid var(--xm-border); border-radius: 10px; padding: 10px 12px;
+        background: var(--xm-bg-2); display: flex; flex-direction: column; gap: 6px;
+      }
+      .xm-ip-card.active-ip {
+        border-color: rgba(16, 185, 129, 0.55);
+        background: linear-gradient(180deg, rgba(16, 185, 129, 0.08), var(--xm-bg-2));
+      }
+      .xm-ip-top {
+        display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap;
+      }
+      .xm-ip-addr-wrap {
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1 1 220px;
+      }
+      .xm-ip-addr {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; font-weight: 600;
+        color: var(--xm-text); word-break: break-all; cursor: pointer;
+      }
+      .xm-ip-addr:hover { text-decoration: underline; }
+      .xm-ip-meta {
+        display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--xm-muted);
+        padding-top: 6px; border-top: 1px dashed var(--xm-border); font-variant-numeric: tabular-nums;
+      }
+      .xm-ip-meta b { color: var(--xm-text); }
+      .xm-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+      .xm-dot.on { background: #10b981; box-shadow: 0 0 7px #10b981; }
+      .xm-dot.off { background: var(--xm-muted); opacity: 0.45; }
+
+      .xm-dom-list {
+        border: 1px solid var(--xm-border); border-radius: 10px; overflow: hidden; background: var(--xm-bg);
+      }
+      .xm-dom-row {
+        padding: 9px 11px; border-bottom: 1px solid var(--xm-border);
+        display: flex; flex-direction: column; gap: 5px;
+      }
+      .xm-dom-row:last-child { border-bottom: none; }
+      .xm-dom-row:hover { background: var(--xm-bg-2); }
+      .xm-dom-top {
+        display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+      }
+      .xm-dom-domain {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; font-weight: 600;
+        color: var(--xm-text) !important; text-decoration: none !important;
+        word-break: break-word; overflow-wrap: anywhere; flex: 1; min-width: 0; cursor: pointer;
+      }
+      .xm-dom-domain:hover { text-decoration: underline !important; }
+      .xm-dom-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+      .xm-dom-meta {
+        display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;
+      }
+      .xm-dom-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+      .xm-hit-bar { width: 64px; height: 4px; border-radius: 999px; background: var(--xm-border); overflow: hidden; flex-shrink: 0; }
+      .xm-hit-bar-fill { height: 100%; background: var(--xm-accent); border-radius: 999px; }
+      .xm-dom-times { font-family: ui-monospace, monospace; font-size: 11px; color: var(--xm-muted); white-space: nowrap; }
+
+      .xm-kpi.clickable { cursor: pointer; transition: border-color .15s; }
+      .xm-kpi.clickable:hover { border-color: var(--xm-accent); }
+      .xm-active-panel {
+        border: 1px solid var(--xm-border); border-radius: 10px; padding: 10px 12px;
+        margin-bottom: 12px; background: var(--xm-bg);
+      }
+      .xm-active-grid {
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; margin-top: 8px;
+      }
 
       #xm-toast {
         position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
@@ -668,6 +757,9 @@
       detailEmail: '',
       detailTab: 'traffic',
       speedDate: '',
+      speedRange: 'day',
+      showActiveIpPanel: false,
+      ipQuery: '',
       domScope: 'date',
       domHideIp: false,
       domOutbound: '',
@@ -716,6 +808,12 @@
 
         if (monitorRes && monitorRes.clients) {
           batchSummary = monitorRes.clients;
+          batchActiveUniqueIps = Number(monitorRes.activeUniqueIps || 0);
+          batchActiveWindowSec = Number(monitorRes.activeWindowSeconds || 180);
+          batchActiveIpList = Array.isArray(monitorRes.activeIpList) ? monitorRes.activeIpList : [];
+        } else {
+          batchActiveUniqueIps = 0;
+          batchActiveIpList = [];
         }
 
         if (!Array.isArray(clients) || !clients.length) {
@@ -749,6 +847,7 @@
               lifetimeTotal: lifeUp + lifeDown,
               windowCount: 0,
               todayTotal: (mon.todayUp || 0) + (mon.todayDown || 0),
+              activeIpCount: mon.activeIpCount || 0,
               ipCount: mon.ipCount || 0,
               domainCount: mon.domainCount || 0,
               online: Boolean(mon.online),
@@ -781,6 +880,7 @@
             lifetimeTotal: curUp + curDown,
             windowCount: 0,
             todayTotal: (mon.todayUp || 0) + (mon.todayDown || 0),
+            activeIpCount: mon.activeIpCount || 0,
             ipCount: mon.ipCount || 0,
             domainCount: mon.domainCount || 0,
             online: Boolean(mon.online),
@@ -831,6 +931,7 @@
             if (!hay.includes(q)) return false;
           }
           if (uiState.qf === 'today' && (r.todayTotal || 0) <= 0 && !r.online) return false;
+          if (uiState.qf === 'activeMultiIp' && (r.activeIpCount || 0) < 2) return false;
           if (uiState.qf === 'multiIp' && (r.ipCount || 0) < 2) return false;
           if (uiState.qf === 'disabled' && r.enable) return false;
           if (uiState.qf === 'quota80') {
@@ -868,7 +969,8 @@
               <option value="lifetimeTotal:desc" ${uiState.sortKey === 'lifetimeTotal' ? 'selected' : ''}>按历史总流量 ↓</option>
               <option value="todayTotal:desc" ${uiState.sortKey === 'todayTotal' ? 'selected' : ''}>按今日流量 ↓</option>
               <option value="currentTotal:desc" ${uiState.sortKey === 'currentTotal' ? 'selected' : ''}>按当前周期 ↓</option>
-              <option value="ipCount:desc" ${uiState.sortKey === 'ipCount' ? 'selected' : ''}>按 IP 数 ↓</option>
+              <option value="activeIpCount:desc" ${uiState.sortKey === 'activeIpCount' ? 'selected' : ''}>按当前在用 IP ↓</option>
+              <option value="ipCount:desc" ${uiState.sortKey === 'ipCount' ? 'selected' : ''}>按历史 IP 数 ↓</option>
               <option value="email:asc" ${uiState.sortKey === 'email' ? 'selected' : ''}>按名称 A-Z</option>
             </select>
             <button type="button" class="xm-btn sm" id="xm-sync-native" title="强制拉取 3x-ui 原生 usageHistory 重置周期归档">🔄 同步原生归档</button>
@@ -897,20 +999,65 @@
       const sumLife = list.reduce((s, r) => s + r.lifetimeTotal, 0);
       const sumCur = list.reduce((s, r) => s + r.currentTotal, 0);
       const sumToday = list.reduce((s, r) => s + (r.todayTotal || 0), 0);
+      const winMin = Math.max(1, Math.round((batchActiveWindowSec || 180) / 60));
 
       container.innerHTML = `
         <div class="xm-summary">
           <div class="xm-kpi"><div class="xm-kpi-label">筛选客户端</div><div class="xm-kpi-val">${list.length} / ${rows.length}</div></div>
           <div class="xm-kpi"><div class="xm-kpi-label">历史累计合计</div><div class="xm-kpi-val">${fmtBytes(sumLife)}</div></div>
-          <div class="xm-kpi"><div class="xm-kpi-label">当前周期已用</div><div class="xm-kpi-val">${fmtBytes(sumCur)}</div></div>
           <div class="xm-kpi"><div class="xm-kpi-label">今日流量合计</div><div class="xm-kpi-val">${fmtBytes(sumToday)}</div></div>
+          <div class="xm-kpi clickable" id="xm-kpi-active-ips" title="点击查看当前节点同时在用 IP 分布">
+            <div class="xm-kpi-label">当前同时使用 IP (近 ${winMin} 分)</div>
+            <div class="xm-kpi-val" style="color:${batchActiveUniqueIps > 0 ? '#10b981' : 'var(--xm-text)'}">
+              ${batchActiveUniqueIps} <span style="font-size:12px;font-weight:500;color:var(--xm-muted)">${uiState.showActiveIpPanel ? '▾ 收起' : '▸ 明细'}</span>
+            </div>
+          </div>
         </div>
+
+        ${uiState.showActiveIpPanel ? `
+          <div class="xm-active-panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <div style="font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:6px">
+                <span class="xm-dot ${batchActiveIpList.length ? 'on' : 'off'}"></span>
+                <span>当前节点同时在用 IP (${batchActiveIpList.length} 个独立 IP)</span>
+              </div>
+              <button type="button" class="xm-btn sm" id="xm-close-active-panel">✕ 收起</button>
+            </div>
+            ${batchActiveIpList.length ? `
+              <div class="xm-active-grid">
+                ${batchActiveIpList.map((item) => {
+                  const cleanIp = normalizeIP(item.ip);
+                  const cached = geoCache[cleanIp];
+                  const emails = Array.isArray(item.emails) ? item.emails : [];
+                  return `
+                    <div class="xm-ip-card active-ip">
+                      <div class="xm-ip-top">
+                        <div class="xm-ip-addr-wrap">
+                          <span class="xm-dot on"></span>
+                          <span class="xm-ip-addr" data-copy="${esc(cleanIp)}">${esc(cleanIp)}</span>
+                        </div>
+                        ${cached
+                          ? `<span class="xm-tag" style="white-space:normal">📍 ${esc(cached)}</span>`
+                          : `<button type="button" class="xm-btn sm" data-geo-ip="${esc(cleanIp)}">🔍 归属地</button>`}
+                      </div>
+                      <div style="display:flex;flex-wrap:wrap;gap:5px">
+                        ${emails.map((em) => `<button type="button" class="xm-pill" data-open-detail="${esc(em)}" data-detail-tab="ips" style="font-size:11px;padding:2px 8px">${esc(em)}</button>`).join('')}
+                      </div>
+                      <div class="xm-ip-meta"><span>最近活跃: <b>${fmtTime(item.lastSeen)}</b></span></div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : `<div style="font-size:12px;color:var(--xm-muted);margin-top:6px">当前暂无活跃连接 IP（近 ${winMin} 分钟内无活动）</div>`}
+          </div>
+        ` : ''}
 
         <div class="xm-pills">
           <button type="button" class="xm-pill ${uiState.qf === 'all' ? 'active' : ''}" data-qf="all">全部</button>
           <button type="button" class="xm-pill ${uiState.qf === 'today' ? 'active' : ''}" data-qf="today">仅今日活跃</button>
+          <button type="button" class="xm-pill ${uiState.qf === 'activeMultiIp' ? 'active' : ''}" data-qf="activeMultiIp">当前多 IP (≥2)</button>
           <button type="button" class="xm-pill ${uiState.qf === 'quota80' ? 'active' : ''}" data-qf="quota80">配额 ≥ 80%</button>
-          <button type="button" class="xm-pill ${uiState.qf === 'multiIp' ? 'active' : ''}" data-qf="multiIp">多 IP (≥2)</button>
+          <button type="button" class="xm-pill ${uiState.qf === 'multiIp' ? 'active' : ''}" data-qf="multiIp">历史多 IP (≥2)</button>
           <button type="button" class="xm-pill ${uiState.qf === 'disabled' ? 'active' : ''}" data-qf="disabled">已停用</button>
         </div>
 
@@ -924,7 +1071,7 @@
                 <th>历史总流量 (↑/↓)</th>
                 <th>当前周期 / 限额</th>
                 <th>今日</th>
-                <th>IP / 域名</th>
+                <th>IP (当前/历史) · 域名</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -942,7 +1089,9 @@
                   </td>
                   <td class="xm-num">${fmtBytes(r.currentTotal)} / ${r.limit > 0 ? fmtBytes(r.limit) : '∞'}</td>
                   <td class="xm-num">${fmtBytes(r.todayTotal)}</td>
-                  <td class="xm-num">${r.ipCount} IP · ${r.domainCount} 域</td>
+                  <td class="xm-num">
+                    <span class="xm-tag ${r.activeIpCount >= 2 ? 'warn' : r.activeIpCount > 0 ? 'ok' : ''}">${r.activeIpCount || 0}</span>/${r.ipCount} IP · ${r.domainCount} 域
+                  </td>
                   <td style="white-space:nowrap">
                     <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
                     <button type="button" class="xm-btn sm" data-alias-email="${esc(r.email)}" title="设置本地备注(仅保存在当前浏览器)">🏷 备注</button>
@@ -969,13 +1118,17 @@
                 <div>历史: <b>${fmtBytes(r.lifetimeTotal)}</b></div>
                 <div>今日: <b>${fmtBytes(r.todayTotal)}</b></div>
                 <div>当前: ${fmtBytes(r.currentTotal)} / ${r.limit > 0 ? fmtBytes(r.limit) : '∞'}</div>
-                <div>行为: ${r.ipCount} IP · ${r.domainCount} 域名</div>
+                <div>行为: <span class="xm-tag ${r.activeIpCount >= 2 ? 'warn' : r.activeIpCount > 0 ? 'ok' : ''}">${r.activeIpCount || 0} 在用</span> / ${r.ipCount} IP · ${r.domainCount} 域</div>
               </div>
             </div>
           `).join('')}
         </div>
       `;
 
+      const kpiActive = document.getElementById('xm-kpi-active-ips');
+      if (kpiActive) kpiActive.onclick = () => { uiState.showActiveIpPanel = !uiState.showActiveIpPanel; renderOverviewDynamic(); };
+      const closeActive = document.getElementById('xm-close-active-panel');
+      if (closeActive) closeActive.onclick = () => { uiState.showActiveIpPanel = false; renderOverviewDynamic(); };
       container.querySelectorAll('[data-qf]').forEach((b) => {
         b.onclick = () => { uiState.qf = b.dataset.qf; renderOverviewDynamic(); };
       });
@@ -1007,6 +1160,8 @@
         const detail = await monitorGet(`/api/client?email=${encodeURIComponent(email)}`);
         const tot = (detail.totalUp || 0) + (detail.totalDown || 0);
         const ips = Array.isArray(detail.ips) ? detail.ips : [];
+        const activeIps = Array.isArray(detail.activeIps) ? detail.activeIps : ips.filter((i) => i.isActive);
+        const activeWinMin = Math.max(1, Math.round((detail.activeWindowSeconds || 180) / 60));
         const daily = Array.isArray(detail.daily) ? detail.daily : [];
         const todayDate = daily[0]?.date || new Date().toISOString().slice(0, 10);
 
@@ -1015,11 +1170,11 @@
             <div>
               <strong style="font-size:15px">${esc(detail.email)}</strong>
               <span class="xm-tag ${detail.online ? 'ok' : ''}">${detail.online ? '在线' : '离线'}</span>
-              <span style="font-size:12px;color:var(--xm-muted);margin-left:6px">总计 ${fmtBytes(tot)} · ${ips.length} 个历史 IP</span>
+              <span style="font-size:12px;color:var(--xm-muted);margin-left:6px">总计 ${fmtBytes(tot)} · 当前 ${activeIps.length} 在用 / ${ips.length} 历史 IP</span>
             </div>
             <div class="xm-pills" style="margin:0">
               <button type="button" class="xm-pill ${uiState.detailTab === 'traffic' ? 'active' : ''}" data-dtab="traffic">速率 & 每日</button>
-              <button type="button" class="xm-pill ${uiState.detailTab === 'ips' ? 'active' : ''}" data-dtab="ips">历史 IP (${ips.length})</button>
+              <button type="button" class="xm-pill ${uiState.detailTab === 'ips' ? 'active' : ''}" data-dtab="ips">连接 IP (${activeIps.length}/${ips.length})</button>
               <button type="button" class="xm-pill ${uiState.detailTab === 'domains' ? 'active' : ''}" data-dtab="domains">访问域名</button>
             </div>
           </div>
@@ -1038,19 +1193,26 @@
 
         if (uiState.detailTab === 'traffic') {
           const selDate = uiState.speedDate;
+          let lastSpeedPayload = null;
           inner.innerHTML = `
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <strong style="font-size:13px">24小时速率曲线</strong>
+                <strong style="font-size:13px">速率曲线</strong>
                 <button type="button" class="xm-btn sm" id="xm-sp-prev" title="前一天">◀</button>
                 <select id="xm-sp-date" class="xm-select">
                   ${speedDates.map((dt) => `<option value="${esc(dt)}" ${dt === selDate ? 'selected' : ''}>${esc(dt)}</option>`).join('')}
                 </select>
                 <button type="button" class="xm-btn sm" id="xm-sp-next" title="后一天">▶</button>
+                <button type="button" class="xm-pill ${uiState.speedRange === 'day' ? 'active' : ''}" data-xm-srange="day">全天 24h</button>
+                <button type="button" class="xm-pill ${uiState.speedRange === 'active' ? 'active' : ''}" data-xm-srange="active">活跃区间</button>
               </div>
               <div id="xm-sp-peak" class="xm-num" style="font-size:12px;color:var(--xm-muted)">加载速率...</div>
             </div>
-            <div class="xm-speed-wrap"><canvas id="xm-speed-canvas"></canvas></div>
+            <div class="xm-speed-wrap">
+              <canvas id="xm-speed-canvas"></canvas>
+              <div class="xm-speed-crosshair" id="xm-speed-crosshair"></div>
+              <div class="xm-speed-tip" id="xm-speed-tip"></div>
+            </div>
             <div style="font-size:12px;color:var(--xm-muted);margin:6px 0">点击下方日期行可切换查看该天的 24 小时速率曲线：</div>
             <div class="xm-table-wrap">
               <table class="xm-table">
@@ -1077,9 +1239,10 @@
               tr.style.background = tr.dataset.xmSpeedDate === dt ? 'rgba(56,189,248,0.12)' : '';
             });
             const speed = await monitorGet(`/api/client/speed?email=${encodeURIComponent(email)}&date=${encodeURIComponent(dt)}&bucket=60`);
+            lastSpeedPayload = speed;
             const pk = document.getElementById('xm-sp-peak');
             if (pk) pk.textContent = `当日 ↑${fmtBytes(speed.dayUp)} / ↓${fmtBytes(speed.dayDown)} · 峰值 ↑${fmtSpeed(speed.peakUpBps)} / ↓${fmtSpeed(speed.peakDownBps)}`;
-            drawMiniSpeed(document.getElementById('xm-speed-canvas'), speed.points || [], speed.bucketSeconds || 60);
+            drawMiniSpeed(document.getElementById('xm-speed-canvas'), speed);
           };
           document.getElementById('xm-sp-date').onchange = (e) => void loadSpeedForDate(e.target.value);
           document.getElementById('xm-sp-prev').onclick = () => {
@@ -1090,35 +1253,125 @@
             const idx = speedDates.indexOf(uiState.speedDate);
             if (idx > 0) void loadSpeedForDate(speedDates[idx - 1]);
           };
+          inner.querySelectorAll('[data-xm-srange]').forEach((btn) => {
+            btn.onclick = () => {
+              uiState.speedRange = btn.dataset.xmSrange;
+              inner.querySelectorAll('[data-xm-srange]').forEach((b) => b.classList.toggle('active', b === btn));
+              if (lastSpeedPayload) drawMiniSpeed(document.getElementById('xm-speed-canvas'), lastSpeedPayload);
+            };
+          });
           inner.querySelectorAll('[data-xm-speed-date]').forEach((tr) => {
             tr.onclick = () => void loadSpeedForDate(tr.dataset.xmSpeedDate);
           });
           await loadSpeedForDate(selDate);
         } else if (uiState.detailTab === 'ips') {
+          const renderIpCard = (ip, forceActive) => {
+            const cleanIp = normalizeIP(ip.ip);
+            const cached = geoCache[cleanIp];
+            const isAct = Boolean(ip.isActive || forceActive);
+            return `
+              <div class="xm-ip-card ${isAct ? 'active-ip' : ''}">
+                <div class="xm-ip-top">
+                  <div class="xm-ip-addr-wrap">
+                    <span class="xm-dot ${isAct ? 'on' : 'off'}"></span>
+                    <span class="xm-ip-addr" data-copy="${esc(cleanIp)}" title="点击复制 IP">${esc(cleanIp)}</span>
+                    ${isAct ? '<span class="xm-tag ok">当前使用</span>' : ''}
+                  </div>
+                  <div>
+                    ${cached
+                      ? `<span class="xm-tag" style="white-space:normal">📍 ${esc(cached)}</span>`
+                      : `<button type="button" class="xm-btn sm" data-geo-ip="${esc(cleanIp)}">🔍 查归属地</button>`}
+                  </div>
+                </div>
+                <div class="xm-ip-meta">
+                  <span>检测 <b>${ip.hits || 0}</b> 次</span>
+                  <span>近似 ↑ <b>${fmtBytes(ip.approxUp)}</b> · ↓ <b>${fmtBytes(ip.approxDown)}</b></span>
+                  <span>最近活跃: <b>${fmtTime(ip.lastSeen)}</b></span>
+                  <span>首次: ${fmtTime(ip.firstSeen)}</span>
+                </div>
+              </div>
+            `;
+          };
+
+          const renderHistIps = (filterQ = '') => {
+            const q = filterQ.trim().toLowerCase();
+            const filtered = q ? ips.filter((i) => {
+              const clean = normalizeIP(i.ip).toLowerCase();
+              const geo = (geoCache[normalizeIP(i.ip)] || '').toLowerCase();
+              return clean.includes(q) || geo.includes(q);
+            }) : ips;
+            const box = document.getElementById('xm-ip-history-list');
+            if (!box) return;
+            box.innerHTML = filtered.length
+              ? filtered.map((ip) => renderIpCard(ip, false)).join('')
+              : '<div style="padding:14px;text-align:center;color:var(--xm-muted);border:1px dashed var(--xm-border);border-radius:10px">暂无匹配的历史 IP</div>';
+          };
+
           inner.innerHTML = `
-            <div style="font-size:12px;color:var(--xm-muted);margin-bottom:8px">点击 IP 可复制（IPv6 已自动去除方括号）；点击「查归属地」按需查询公开地理位置。</div>
-            <div class="xm-table-wrap">
-              <table class="xm-table">
-                <thead><tr><th>IP 地址</th><th>次数</th><th>近似上传</th><th>近似下载</th><th>最近活跃</th><th>归属地 / ASN</th></tr></thead>
-                <tbody>
-                  ${ips.length ? ips.map((ip) => {
-                    const cleanIp = normalizeIP(ip.ip);
-                    const cached = geoCache[cleanIp];
-                    return `
-                    <tr>
-                      <td><span class="xm-domain-text" data-copy="${esc(cleanIp)}">${esc(cleanIp)}</span></td>
-                      <td class="xm-num">${ip.hits}</td>
-                      <td class="xm-num">${fmtBytes(ip.approxUp)}</td>
-                      <td class="xm-num">${fmtBytes(ip.approxDown)}</td>
-                      <td class="xm-num">${fmtTime(ip.lastSeen)}</td>
-                      <td>${cached ? `<span style="font-size:12px;color:var(--xm-muted)">${esc(cached)}</span>` : `<button type="button" class="xm-btn sm" data-geo-ip="${esc(cleanIp)}">🔍 查归属地</button>`}</td>
-                    </tr>
-                  `;
-                  }).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--xm-muted)">暂无历史 IP</td></tr>'}
-                </tbody>
-              </table>
+            <div class="xm-ip-section">
+              <div class="xm-ip-head">
+                <div class="xm-ip-title">
+                  <span class="xm-dot ${activeIps.length ? 'on' : 'off'}"></span>
+                  <span>当前使用 IP (${activeIps.length})</span>
+                  <span style="font-size:11.5px;font-weight:400;color:var(--xm-muted)">近 ${activeWinMin} 分钟活跃</span>
+                  ${activeIps.length >= 2 ? `<span class="xm-tag warn">${activeIps.length} 个 IP 同时使用</span>` : ''}
+                </div>
+              </div>
+              <div class="xm-ip-list">
+                ${activeIps.length
+                  ? activeIps.map((ip) => renderIpCard(ip, true)).join('')
+                  : `<div style="padding:10px 12px;border:1px dashed var(--xm-border);border-radius:10px;font-size:12px;color:var(--xm-muted)">当前暂无活跃连接 IP（近 ${activeWinMin} 分钟内无活动）</div>`}
+              </div>
+            </div>
+
+            <div class="xm-ip-section">
+              <div class="xm-ip-head">
+                <div class="xm-ip-title"><span>🕘 历史连接 IP (${ips.length})</span></div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                  ${ips.length > 4 ? `<input id="xm-ip-q" class="xm-input" placeholder="筛选 IP / 归属地..." value="${esc(uiState.ipQuery)}" style="min-width:150px;padding:4px 8px;font-size:12px">` : ''}
+                  ${ips.length ? '<button type="button" class="xm-btn sm" id="xm-batch-geo">🌐 批量查归属地</button>' : ''}
+                </div>
+              </div>
+              <div style="font-size:11.5px;color:var(--xm-muted);margin-bottom:8px">点击 IP 可复制（IPv6 已自动去除方括号）；点击「查归属地」按需查询公开地理位置。</div>
+              <div class="xm-ip-list" id="xm-ip-history-list"></div>
             </div>
           `;
+          renderHistIps(uiState.ipQuery);
+          const ipFilterInput = document.getElementById('xm-ip-q');
+          if (ipFilterInput) {
+            ipFilterInput.oninput = (e) => {
+              uiState.ipQuery = e.target.value;
+              renderHistIps(uiState.ipQuery);
+            };
+          }
+          const batchGeoBtn = document.getElementById('xm-batch-geo');
+          if (batchGeoBtn) {
+            batchGeoBtn.onclick = async () => {
+              const btns = Array.from(inner.querySelectorAll('[data-geo-ip]')).slice(0, 20);
+              if (!btns.length) return;
+              batchGeoBtn.disabled = true;
+              batchGeoBtn.textContent = `查询中 (0/${btns.length})...`;
+              let done = 0;
+              for (const btn of btns) {
+                const ip = btn.dataset.geoIp;
+                try {
+                  const loc = await lookupGeoIP(ip);
+                  inner.querySelectorAll(`[data-geo-ip="${CSS.escape(ip)}"]`).forEach((b) => {
+                    b.replaceWith(Object.assign(document.createElement('span'), {
+                      className: 'xm-tag',
+                      style: 'white-space:normal',
+                      textContent: '📍 ' + loc,
+                    }));
+                  });
+                } catch {
+                  btn.textContent = '重试';
+                }
+                done++;
+                batchGeoBtn.textContent = `查询中 (${done}/${btns.length})...`;
+              }
+              batchGeoBtn.textContent = '✓ 已查询';
+            };
+          }
         } else if (uiState.detailTab === 'domains') {
           inner.innerHTML = `
             <div class="xm-toolbar" style="margin-bottom:6px">
@@ -1168,24 +1421,35 @@
                 b.onclick = () => { uiState.domTag = b.dataset.xmTag; void loadDom(); };
               });
             }
-            document.getElementById('xm-dom-list').innerHTML = `
-              <div class="xm-table-wrap">
-                <table class="xm-table">
-                  <thead><tr><th>目标域名 / 地址</th><th>标签 / 协议</th><th>出站</th><th>次数</th><th>最近访问</th></tr></thead>
-                  <tbody>
-                    ${doms.length ? doms.map((d) => `
-                      <tr>
-                        <td><span class="xm-domain-text" data-copy="${esc(d.domain)}">${esc(d.domain).replace(/\./g, '.<wbr>')}</span></td>
-                        <td>${renderTagBadges(d.tags, d.proto) || '<span style="color:var(--xm-muted)">-</span>'}</td>
-                        <td><span class="xm-tag ${d.outbound === 'blocked' ? 'off' : ''}">${esc(d.outbound)}</span></td>
-                        <td class="xm-num">${d.hits}</td>
-                        <td class="xm-num">${fmtTime(d.lastSeen)}</td>
-                      </tr>
-                    `).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--xm-muted)">暂无域名记录</td></tr>'}
-                  </tbody>
-                </table>
+            const maxHits = doms.reduce((m, r) => Math.max(m, r.hits || 0), 1);
+            document.getElementById('xm-dom-list').innerHTML = doms.length ? `
+              <div style="font-size:12px;color:var(--xm-muted);margin-bottom:6px">显示 ${doms.length} / 共 ${res.total || doms.length} 条独立目标（点击域名可复制）</div>
+              <div class="xm-dom-list">
+                ${doms.map((d) => {
+                  const pct = Math.max(4, Math.round(((d.hits || 0) / maxHits) * 100));
+                  const firstShort = fmtTime(d.firstSeen).slice(5, 16);
+                  const lastShort = fmtTime(d.lastSeen).slice(5, 19);
+                  return `
+                    <div class="xm-dom-row">
+                      <div class="xm-dom-top">
+                        <span class="xm-dom-domain" data-copy="${esc(d.domain)}" title="点击复制: ${esc(d.domain)}">${esc(d.domain)}</span>
+                        <div class="xm-dom-right">
+                          <span class="xm-tag ${d.outbound === 'blocked' ? 'off' : ''}">${esc(d.outbound)}</span>
+                          <span class="xm-num" style="font-weight:700">${d.hits} 次</span>
+                        </div>
+                      </div>
+                      <div class="xm-dom-meta">
+                        <div class="xm-dom-tags">
+                          <div class="xm-hit-bar"><div class="xm-hit-bar-fill" style="width:${pct}%"></div></div>
+                          ${renderTagBadges(d.tags, d.proto) || '<span style="font-size:11px;color:var(--xm-muted)">未分类</span>'}
+                        </div>
+                        <div class="xm-dom-times" title="首次 ${fmtTime(d.firstSeen)} / 最近 ${fmtTime(d.lastSeen)}">首 ${firstShort} · 近 ${lastShort}</div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
               </div>
-            `;
+            ` : '<div style="padding:16px;text-align:center;color:var(--xm-muted);border:1px dashed var(--xm-border);border-radius:10px">暂无域名记录</div>';
           };
           document.getElementById('xm-d-date').onclick = () => { uiState.domScope = 'date'; renderDetailTab(); };
           document.getElementById('xm-d-all').onclick = () => { uiState.domScope = 'all'; renderDetailTab(); };
@@ -1222,12 +1486,32 @@
       return out;
     }
 
-    function drawMiniSpeed(canvas, points, stepSec = 60) {
+    function fmtMiniRulerTime(ts, dayStart) {
+      if (dayStart > 0) {
+        const sec = Math.max(0, Math.round(ts - dayStart));
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+      }
+      const dt = new Date(ts * 1000);
+      return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function drawMiniSpeed(canvas, speedPayload) {
       if (!canvas) return;
+      const points = Array.isArray(speedPayload?.points) ? speedPayload.points : (Array.isArray(speedPayload) ? speedPayload : []);
+      const stepSec = Number(speedPayload?.bucketSeconds) || 60;
+      const dayStart = Number(speedPayload?.dayStart) || 0;
+      const dayEnd = Number(speedPayload?.dayEnd) || 0;
+      const crossEl = document.getElementById('xm-speed-crosshair');
+      const tipEl = document.getElementById('xm-speed-tip');
+      if (crossEl) crossEl.style.display = 'none';
+      if (tipEl) tipEl.style.display = 'none';
+
       const rect = canvas.parentElement.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const w = Math.max(280, Math.floor(rect.width));
-      const h = 190;
+      const h = 210;
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       const ctx = canvas.getContext('2d');
@@ -1239,10 +1523,29 @@
         ctx.fillText('当日暂无采样速率数据', 12, 90);
         return;
       }
-      const plotPoints = expandMiniSpeedGaps(points, stepSec || 60);
-      const padL = 62, padR = 12, padT = 12, padB = 22;
+      const plotPoints = expandMiniSpeedGaps(points, stepSec);
+      const padL = 62, padR = 14, padT = 12, padB = 26;
       const plotW = w - padL - padR, plotH = h - padT - padB;
       const maxY = Math.max(1024, ...plotPoints.map((p) => Math.max(p.upBps || 0, p.downBps || 0)));
+
+      let t0, t1;
+      if (uiState.speedRange === 'day' && dayStart > 0 && dayEnd > dayStart) {
+        t0 = dayStart;
+        t1 = dayEnd;
+      } else {
+        const firstT = plotPoints[0].t;
+        const lastT = plotPoints[plotPoints.length - 1].t;
+        const anchor = dayStart > 0 ? dayStart : Math.floor(firstT / 86400) * 86400;
+        t0 = anchor + Math.floor((firstT - 900 - anchor) / 1800) * 1800;
+        t1 = anchor + Math.ceil((lastT + 900 - anchor) / 1800) * 1800;
+        if (dayStart > 0) t0 = Math.max(dayStart, t0);
+        if (dayEnd > dayStart) t1 = Math.min(dayEnd, t1);
+        if (t1 - t0 < 3600) t1 = t0 + 3600;
+      }
+      const span = Math.max(stepSec, t1 - t0);
+      const xOf = (t) => padL + ((t - t0) / span) * plotW;
+      const yOf = (v) => padT + plotH - (v / maxY) * plotH;
+
       ctx.strokeStyle = 'rgba(148,163,184,0.22)';
       ctx.fillStyle = '#94a3b8';
       ctx.font = '11px monospace';
@@ -1251,16 +1554,139 @@
         ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
         ctx.fillText(fmtSpeed(maxY * (1 - i / 2)), 4, y + 4);
       }
-      const t0 = plotPoints[0].t, t1 = Math.max(t0 + (stepSec || 60), plotPoints[plotPoints.length - 1].t);
-      const xOf = (t) => padL + ((t - t0) / (t1 - t0)) * plotW;
-      const yOf = (v) => padT + plotH - (v / maxY) * plotH;
-      const line = (key, color) => {
+
+      // Time ruler: 30m minor ticks + 1h major vertical gridlines + aligned HH:MM labels
+      const anchorOrigin = dayStart > 0 ? dayStart : (Math.floor(t0 / 3600) * 3600);
+      const minorPx = (1800 / span) * plotW;
+      const majorPx = (3600 / span) * plotW;
+      if (minorPx >= 6) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+        ctx.lineWidth = 1;
+        const firstMinor = anchorOrigin + Math.ceil((t0 - anchorOrigin) / 1800) * 1800;
+        for (let ts = firstMinor; ts <= t1; ts += 1800) {
+          if (((ts - anchorOrigin) % 3600) === 0) continue;
+          const x = xOf(ts);
+          ctx.beginPath(); ctx.moveTo(x, padT + plotH); ctx.lineTo(x, padT + plotH + 4); ctx.stroke();
+          if (minorPx >= 14) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+            ctx.setLineDash([2, 4]);
+            ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + plotH); ctx.stroke();
+            ctx.restore();
+          }
+        }
+        ctx.restore();
+      }
+      if (majorPx >= 12) {
+        ctx.save();
+        const firstHour = anchorOrigin + Math.ceil((t0 - anchorOrigin) / 3600) * 3600;
+        for (let ts = firstHour; ts <= t1; ts += 3600) {
+          const x = xOf(ts);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(148,163,184,0.25)';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + plotH); ctx.stroke();
+          ctx.restore();
+          ctx.strokeStyle = 'rgba(148,163,184,0.45)';
+          ctx.beginPath(); ctx.moveTo(x, padT + plotH); ctx.lineTo(x, padT + plotH + 7); ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const labelSteps = [1800, 3600, 7200, 10800, 14400, 21600];
+      let labelStep = 21600;
+      for (const s of labelSteps) {
+        if ((s / span) * plotW >= 42) {
+          labelStep = s;
+          break;
+        }
+      }
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px monospace';
+      const firstLbl = anchorOrigin + Math.ceil((t0 - anchorOrigin) / labelStep) * labelStep;
+      for (let ts = firstLbl; ts <= t1; ts += labelStep) {
+        const lbl = fmtMiniRulerTime(ts, dayStart);
+        const x = xOf(ts);
+        const tw = ctx.measureText(lbl).width;
+        const drawX = Math.min(w - padR - tw, Math.max(padL, x - tw / 2));
+        ctx.fillText(lbl, drawX, h - 6);
+      }
+
+      const linePoints = plotPoints.slice();
+      if (linePoints[0].t - stepSec >= t0) {
+        linePoints.unshift({ t: linePoints[0].t - stepSec, upBps: 0, downBps: 0 });
+      }
+      if (linePoints[linePoints.length - 1].t + stepSec <= t1) {
+        linePoints.push({ t: linePoints[linePoints.length - 1].t + stepSec, upBps: 0, downBps: 0 });
+      }
+
+      const line = (key, color, fillAlpha) => {
         ctx.beginPath();
-        plotPoints.forEach((p, idx) => idx === 0 ? ctx.moveTo(xOf(p.t), yOf(p[key] || 0)) : ctx.lineTo(xOf(p.t), yOf(p[key] || 0)));
+        linePoints.forEach((p, idx) => {
+          const x = Math.min(w - padR, Math.max(padL, xOf(p.t)));
+          const y = yOf(p[key] || 0);
+          if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
         ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.lineTo(Math.min(w - padR, Math.max(padL, xOf(linePoints[linePoints.length - 1].t))), padT + plotH);
+        ctx.lineTo(Math.min(w - padR, Math.max(padL, xOf(linePoints[0].t))), padT + plotH);
+        ctx.closePath();
+        ctx.fillStyle = fillAlpha;
+        ctx.fill();
       };
-      line('downBps', '#38bdf8');
-      line('upBps', '#34d399');
+      line('downBps', '#38bdf8', 'rgba(56, 189, 248, 0.14)');
+      line('upBps', '#34d399', 'rgba(52, 211, 153, 0.10)');
+
+      const showTip = (clientX, clientY) => {
+        const r = canvas.getBoundingClientRect();
+        const mx = clientX - r.left;
+        if (mx < padL || mx > w - padR) {
+          if (crossEl) crossEl.style.display = 'none';
+          if (tipEl) tipEl.style.display = 'none';
+          return;
+        }
+        const ratio = (mx - padL) / plotW;
+        const targetT = t0 + ratio * span;
+        let best = null, bestD = Infinity;
+        for (const p of plotPoints) {
+          const dist = Math.abs(p.t - targetT);
+          if (dist < bestD) { bestD = dist; best = p; }
+        }
+        const nearSample = best && bestD <= Math.max(stepSec * 1.5, span / 80);
+        const displayT = nearSample ? best.t : Math.round(targetT / stepSec) * stepSec;
+        const upVal = nearSample ? best.upBps : 0;
+        const downVal = nearSample ? best.downBps : 0;
+        const cx = Math.min(w - padR, Math.max(padL, xOf(displayT)));
+        if (crossEl) {
+          crossEl.style.display = 'block';
+          crossEl.style.left = cx + 'px';
+        }
+        if (tipEl) {
+          tipEl.style.display = 'block';
+          tipEl.innerHTML = `<div><b>${fmtMiniRulerTime(displayT, dayStart)}</b></div><div style="color:#34d399">↑ ${fmtSpeed(upVal)}</div><div style="color:#38bdf8">↓ ${fmtSpeed(downVal)}</div>`;
+          const tipLeft = cx + 10 + 110 > w ? Math.max(padL, cx - 115) : cx + 10;
+          tipEl.style.left = tipLeft + 'px';
+          tipEl.style.top = Math.max(6, Math.min(h - 70, clientY - r.top - 22)) + 'px';
+        }
+      };
+      canvas.onmousemove = (ev) => showTip(ev.clientX, ev.clientY);
+      canvas.onmouseleave = () => {
+        if (crossEl) crossEl.style.display = 'none';
+        if (tipEl) tipEl.style.display = 'none';
+      };
+      canvas.ontouchstart = (ev) => {
+        if (ev.touches && ev.touches[0]) showTip(ev.touches[0].clientX, ev.touches[0].clientY);
+      };
+      canvas.ontouchmove = (ev) => {
+        if (ev.touches && ev.touches[0]) showTip(ev.touches[0].clientX, ev.touches[0].clientY);
+      };
+      canvas.ontouchend = () => {
+        setTimeout(() => {
+          if (crossEl) crossEl.style.display = 'none';
+          if (tipEl) tipEl.style.display = 'none';
+        }, 1200);
+      };
     }
 
     function renderSettingsTab() {
@@ -1418,6 +1844,7 @@
       const openDet = e.target.closest('[data-open-detail]');
       if (openDet) {
         uiState.detailEmail = openDet.dataset.openDetail;
+        if (openDet.dataset.detailTab) uiState.detailTab = openDet.dataset.detailTab;
         setTab('detail');
         return;
       }
@@ -1444,10 +1871,13 @@
         geoBtn.textContent = '查询中...';
         try {
           const loc = await lookupGeoIP(ip);
-          geoBtn.replaceWith(Object.assign(document.createElement('span'), {
-            style: 'font-size:12px;color:var(--xm-muted)',
-            textContent: loc,
-          }));
+          document.querySelectorAll(`#xm-modal [data-geo-ip="${CSS.escape(ip)}"]`).forEach((b) => {
+            b.replaceWith(Object.assign(document.createElement('span'), {
+              className: 'xm-tag',
+              style: 'white-space:normal',
+              textContent: '📍 ' + loc,
+            }));
+          });
         } catch (err) {
           geoBtn.disabled = false;
           geoBtn.textContent = err?.message || '查询失败';

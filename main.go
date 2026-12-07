@@ -132,7 +132,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("xui-monitor v2.3.0 listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, speed_retention=%dd, domain_retention=%dd)",
+	log.Printf("xui-monitor v2.4.0 listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, speed_retention=%dd, domain_retention=%dd)",
 		cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath, cfg.LogFile, cfg.SpeedRetentionDays, cfg.DomainRetentionDays)
 
 	go func() {

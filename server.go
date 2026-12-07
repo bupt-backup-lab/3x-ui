@@ -264,9 +264,13 @@ func (s *Server) handleBatchSummary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	activeCount, activeList := s.store.GetActiveIPSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"date":    firstNonEmpty(date, time.Now().In(s.cfg.Location).Format("2006-01-02")),
-		"clients": data,
+		"date":                firstNonEmpty(date, time.Now().In(s.cfg.Location).Format("2006-01-02")),
+		"activeUniqueIps":     activeCount,
+		"activeWindowSeconds": DefaultActiveIPWindowSeconds,
+		"activeIpList":        activeList,
+		"clients":             data,
 	})
 }
 

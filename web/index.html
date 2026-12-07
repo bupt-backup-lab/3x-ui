@@ -282,8 +282,12 @@
     .tab:hover { background: transparent; color: var(--text); }
     .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 
-    .speed-box { position: relative; height: 220px; width: 100%; margin: 10px 0 14px; }
-    .speed-box canvas { width: 100%; height: 100%; display: block; }
+    .speed-box { position: relative; height: 225px; width: 100%; margin: 10px 0 14px; }
+    .speed-box canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; }
+    .speed-crosshair {
+      position: absolute; top: 14px; bottom: 26px; width: 1px;
+      background: var(--amber); opacity: 0.75; pointer-events: none; display: none;
+    }
     .chart-tooltip {
       position: fixed; z-index: 1200; pointer-events: none; display: none;
       background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px;
@@ -295,12 +299,97 @@
     .domain-text {
       display: inline-flex; align-items: center; gap: 6px;
       color: var(--text); font-family: var(--mono); font-size: 12.5px;
-      cursor: pointer; word-break: break-all; padding: 2px 4px; border-radius: 5px;
-      transition: background .12s;
+      cursor: pointer; word-break: break-word; overflow-wrap: anywhere;
+      padding: 2px 4px; border-radius: 5px; transition: background .12s;
     }
     .domain-text:hover { background: var(--accent-soft); }
-    .hit-bar { width: 100%; max-width: 140px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+    .hit-bar { width: 72px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; flex-shrink: 0; }
     .hit-bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+
+    /* Non-squished IP & Domain card/list layouts */
+    .ip-section { margin-bottom: 16px; }
+    .ip-section-head {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 8px; margin-bottom: 8px;
+    }
+    .ip-section-title {
+      font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .ip-list { display: flex; flex-direction: column; gap: 8px; }
+    .ip-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+      transition: border-color .15s;
+    }
+    .ip-card:hover { border-color: var(--accent); }
+    .ip-card.active-ip {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: linear-gradient(180deg, rgba(52, 211, 153, 0.06), var(--card));
+    }
+    .ip-card-top {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap;
+    }
+    .ip-addr-wrap {
+      display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; flex: 1 1 240px;
+    }
+    .ip-addr {
+      font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--text);
+      cursor: pointer; word-break: break-all; padding: 1px 4px; border-radius: 5px;
+    }
+    .ip-addr:hover { background: var(--accent-soft); }
+    .ip-card-geo {
+      font-size: 12px; color: var(--text-2); line-height: 1.4;
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .ip-card-meta {
+      display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted);
+      padding-top: 6px; border-top: 1px dashed var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    .ip-card-meta strong { color: var(--text-2); }
+
+    .dom-list {
+      border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--card);
+    }
+    .dom-row {
+      padding: 10px 12px; border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px; transition: background .12s;
+    }
+    .dom-row:last-child { border-bottom: none; }
+    .dom-row:hover { background: var(--card-2); }
+    .dom-row-top {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+    }
+    .dom-domain {
+      font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--text);
+      cursor: pointer; word-break: break-word; overflow-wrap: anywhere;
+      flex: 1; min-width: 0; padding: 1px 4px; border-radius: 5px;
+    }
+    .dom-domain:hover { background: var(--accent-soft); }
+    .dom-right {
+      display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+    }
+    .dom-row-meta {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .dom-tags-wrap {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0;
+    }
+    .dom-times {
+      font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+      font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+
+    .active-ip-panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+      margin-bottom: 14px; overflow: hidden;
+    }
+    .active-ip-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 10px; padding: 12px 15px;
+    }
+    .card.clickable-card { cursor: pointer; transition: border-color .15s, transform .12s; }
+    .card.clickable-card:hover { border-color: var(--accent); }
 
     /* Toast */
     .toast {
@@ -353,6 +442,7 @@
     </div>
 
     <div class="cards" id="kpiCards"></div>
+    <div class="active-ip-panel" id="activeIpPanel" style="display:none"></div>
 
     <!-- 14-30d Daily Trend -->
     <div class="panel">
@@ -397,6 +487,7 @@
           <select id="sortSelect">
             <option value="today_desc">按今日流量 ↓</option>
             <option value="total_desc">按历史总流量 ↓</option>
+            <option value="active_ips_desc">按当前在用 IP ↓</option>
             <option value="ips_desc">按历史 IP 数 ↓</option>
             <option value="domains_desc">按域名数 ↓</option>
             <option value="email_asc">按名称 A-Z</option>
@@ -408,6 +499,7 @@
         <div class="pill-group" id="quickFilterPills">
           <button class="pill active" data-qf="all">全部</button>
           <button class="pill" data-qf="online">仅在线</button>
+          <button class="pill" data-qf="activeMultiIp">当前多 IP (≥2)</button>
           <button class="pill" data-qf="active">今日有流量</button>
           <button class="pill" data-qf="quota80">配额 ≥ 80%</button>
           <button class="pill" data-qf="disabled">已禁用</button>
@@ -422,7 +514,7 @@
               <th>今日流量 (↑ / ↓)</th>
               <th>历史总流量 / 配额</th>
               <th>到期时间</th>
-              <th>历史 IP</th>
+              <th>IP (当前 / 历史)</th>
               <th>访问域名</th>
               <th>最近在线</th>
               <th>操作</th>
@@ -452,7 +544,7 @@
       </div>
       <div class="tabs" id="drawerTabs">
         <button class="tab active" data-tab="traffic">速率与每日流量</button>
-        <button class="tab" data-tab="ips">历史连接 IP</button>
+        <button class="tab" data-tab="ips" id="dTabIps">连接 IP</button>
         <button class="tab" data-tab="domains">访问域名记录</button>
       </div>
       <div class="drawer-body" id="drawerBody"></div>
@@ -486,10 +578,13 @@
       sort: 'today_desc',
       autoRefresh: true,
       overview: null,
+      showActiveIpsPanel: false,
       drawerEmail: '',
       drawerTab: 'traffic',
       drawerDetail: null,
       drawerSpeedDate: '',
+      speedRange: 'day', // 'day' | 'active'
+      ipQuery: '',
       domainScope: 'date', // 'date' | 'all'
       domainHideIp: false,
       domainOutbound: '',
@@ -502,6 +597,8 @@
     let lastOverviewAt = 0;
     let speedPointsCache = [];
     let speedBucketSecCache = 60;
+    let speedDayStartCache = 0;
+    let speedDayEndCache = 0;
     let trendBarsCache = [];
 
     const TAG_META = {
@@ -743,6 +840,8 @@
       const todaySum = (d.todayUp || 0) + (d.todayDown || 0);
       const totalSum = (d.totalUp || 0) + (d.totalDown || 0);
       const clients = Array.isArray(d.clients) ? d.clients : [];
+      const activeIps = Number(d.activeIps || 0);
+      const activeIpList = Array.isArray(d.activeIpList) ? d.activeIpList : [];
       $('kpiCards').innerHTML = `
         <div class="card">
           <div class="card-label"><span>当日总流量</span><span>${esc(d.date)}</span></div>
@@ -759,15 +858,80 @@
           <div class="card-val">${d.onlineClients || 0} <span class="muted" style="font-size:14px;font-weight:500">/ ${d.activeClients || 0} 活跃</span></div>
           <div class="card-sub">当日产生流量或当前在线</div>
         </div>
-        <div class="card">
-          <div class="card-label"><span>历史独立 IP / 域名</span><span>全站累计</span></div>
-          <div class="card-val">${d.uniqueIps || 0} <span class="muted" style="font-size:14px;font-weight:500">IP · ${d.uniqueDomains || 0} 域名</span></div>
-          <div class="card-sub">支持上方全站反查关联用户</div>
+        <div class="card clickable-card" id="kpiActiveIpCard" title="点击展开/收起当前节点在用 IP 明细">
+          <div class="card-label"><span>当前同时使用 IP / 历史</span><span>近 ${Math.round((d.activeWindowSeconds || 180) / 60)} 分钟</span></div>
+          <div class="card-val">
+            <span class="${activeIps > 0 ? 'up' : ''}">${activeIps}</span>
+            <span class="muted" style="font-size:14px;font-weight:500">在用 · ${d.uniqueIps || 0} 历史 · ${d.uniqueDomains || 0} 域名</span>
+          </div>
+          <div class="card-sub">${activeIps > 0 ? (state.showActiveIpsPanel ? '▾ 点击收起节点在用 IP 明细' : '▸ 点击查看当前在用 IP 分布') : '当前暂无活跃连接 IP'}</div>
         </div>
       `;
 
+      const kpiIpCard = $('kpiActiveIpCard');
+      if (kpiIpCard) {
+        kpiIpCard.onclick = () => {
+          state.showActiveIpsPanel = !state.showActiveIpsPanel;
+          renderAll();
+        };
+      }
+      renderActiveIpPanel(activeIpList, d.activeWindowSeconds || 180);
+
       drawTrendChart();
       renderClients();
+    }
+
+    function renderActiveIpPanel(activeIpList, windowSec) {
+      const panel = $('activeIpPanel');
+      if (!panel) return;
+      if (!state.showActiveIpsPanel) {
+        panel.style.display = 'none';
+        panel.innerHTML = '';
+        return;
+      }
+      panel.style.display = 'block';
+      panel.innerHTML = `
+        <div class="panel-head">
+          <div class="panel-title">
+            <span class="dot ${activeIpList.length ? 'on' : 'off'}"></span>
+            <span>当前节点同时使用 IP (${activeIpList.length} 个独立 IP)</span>
+            <span class="muted" style="font-size:12px;font-weight:400">近 ${Math.round(windowSec / 60)} 分钟内活跃</span>
+          </div>
+          <button class="sm ghost" id="closeActiveIpPanel">✕ 收起</button>
+        </div>
+        ${activeIpList.length ? `
+          <div class="active-ip-grid">
+            ${activeIpList.map(item => {
+              const cleanIp = normalizeIP(item.ip);
+              const cachedGeo = geoCache[cleanIp];
+              const emails = Array.isArray(item.emails) ? item.emails : [];
+              return `
+                <div class="ip-card active-ip">
+                  <div class="ip-card-top">
+                    <div class="ip-addr-wrap">
+                      <span class="dot on"></span>
+                      <span class="ip-addr" data-copy="${esc(cleanIp)}" title="点击复制">${esc(cleanIp)}</span>
+                    </div>
+                    ${cachedGeo
+                      ? `<span class="muted" style="font-size:11.5px">${esc(cachedGeo)}</span>`
+                      : `<button class="sm" data-geo-ip="${esc(cleanIp)}">🔍 查归属地</button>`}
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+                    ${emails.map(em => `<button class="pill" data-jump-email="${esc(em)}" data-jump-tab="ips" style="font-size:11.5px;padding:2px 8px">${esc(em)}</button>`).join('')}
+                  </div>
+                  <div class="ip-card-meta">
+                    <span>最近活跃: <strong>${fmtTime(item.lastSeen)}</strong></span>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : '<div class="panel-body muted">当前暂无活跃连接 IP。</div>'}
+      `;
+      const closeBtn = $('closeActiveIpPanel');
+      if (closeBtn) {
+        closeBtn.onclick = () => { state.showActiveIpsPanel = false; renderActiveIpPanel(activeIpList, windowSec); renderAll(); };
+      }
     }
 
     function drawTrendChart() {
@@ -865,6 +1029,7 @@
           if (!hay.includes(q)) return false;
         }
         if (state.quickFilter === 'online' && !c.online) return false;
+        if (state.quickFilter === 'activeMultiIp' && (c.activeIpCount || 0) < 2) return false;
         if (state.quickFilter === 'active' && !c.online && ((c.todayUp || 0) + (c.todayDown || 0)) <= 0) return false;
         if (state.quickFilter === 'disabled' && c.enabled) return false;
         if (state.quickFilter === 'quota80') {
@@ -880,6 +1045,7 @@
         const bTot = (b.totalUp || 0) + (b.totalDown || 0);
         switch (state.sort) {
           case 'total_desc': return bTot - aTot;
+          case 'active_ips_desc': return ((b.activeIpCount || 0) - (a.activeIpCount || 0)) || ((b.ipCount || 0) - (a.ipCount || 0));
           case 'ips_desc': return (b.ipCount || 0) - (a.ipCount || 0);
           case 'domains_desc': return (b.domainCount || 0) - (a.domainCount || 0);
           case 'email_asc': return a.email.localeCompare(b.email);
@@ -931,7 +1097,10 @@
             </td>
             <td>${quotaBlock(c)}</td>
             <td>${fmtExpiry(c.expiryTime)}</td>
-            <td class="mono">${c.ipCount || 0}</td>
+            <td class="mono">
+              <span class="badge ${c.activeIpCount >= 2 ? 'warn' : c.activeIpCount > 0 ? 'ok' : 'muted'}" title="当前使用 IP 数">${c.activeIpCount || 0}</span>
+              <span class="muted"> / ${c.ipCount || 0}</span>
+            </td>
             <td class="mono">${c.domainCount || 0}</td>
             <td class="mono muted">${fmtTime(c.lastOnline)}</td>
             <td><button class="sm" data-open="${esc(c.email)}">详情 →</button></td>
@@ -949,7 +1118,7 @@
                 <strong>${esc(c.email)}</strong>
                 ${c.group ? `<span class="badge accent">${esc(c.group)}</span>` : ''}
               </div>
-              <span class="badge muted">${c.ipCount || 0} IP · ${c.domainCount || 0} 域名</span>
+              <span class="badge ${c.activeIpCount >= 2 ? 'warn' : c.activeIpCount > 0 ? 'ok' : 'muted'}">${c.activeIpCount || 0} 在用 / ${c.ipCount || 0} IP · ${c.domainCount || 0} 域</span>
             </div>
             ${c.comment ? `<div class="client-sub">${esc(c.comment)}</div>` : ''}
             <div class="m-card-grid">
@@ -978,7 +1147,11 @@
         $('dGroupBadge').innerHTML = detail.group ? `<span class="badge accent">${esc(detail.group)}</span>` : '';
         $('dStateBadge').innerHTML = detail.enabled === false ? `<span class="badge err">已禁用</span>` : `<span class="badge ok">${detail.online ? '在线' : '已启用'}</span>`;
         const tot = (detail.totalUp || 0) + (detail.totalDown || 0);
-        $('dSummary').textContent = `总计 ${fmtBytes(tot)} (↑ ${fmtBytes(detail.totalUp)} / ↓ ${fmtBytes(detail.totalDown)}) · 历史 IP ${(detail.ips || []).length} · 最近在线 ${fmtTime(detail.lastOnline)}${detail.comment ? ' · ' + detail.comment : ''}`;
+        const activeCount = Number(detail.activeIpCount || (detail.activeIps || []).length || 0);
+        const histCount = (detail.ips || []).length;
+        $('dSummary').textContent = `总计 ${fmtBytes(tot)} (↑ ${fmtBytes(detail.totalUp)} / ↓ ${fmtBytes(detail.totalDown)}) · 当前在用 ${activeCount} IP · 历史 ${histCount} IP · 最近在线 ${fmtTime(detail.lastOnline)}${detail.comment ? ' · ' + detail.comment : ''}`;
+        const ipTabBtn = $('dTabIps');
+        if (ipTabBtn) ipTabBtn.textContent = `连接 IP (${activeCount}/${histCount})`;
         await renderDrawerTab();
       } catch (e) {
         if (e.message !== 'AUTH_REQUIRED') {
@@ -1007,14 +1180,21 @@
         body.innerHTML = `
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <strong style="font-size:13.5px">24小时速率曲线</strong>
+              <strong style="font-size:13.5px">速率曲线</strong>
               <button class="sm" id="dSpeedPrev" title="前一天">◀</button>
               <select id="dSpeedDateSelect">${dates.map(dt => `<option value="${esc(dt)}" ${dt === selDate ? 'selected' : ''}>${esc(dt)}</option>`).join('')}</select>
               <button class="sm" id="dSpeedNext" title="后一天">▶</button>
+              <div class="pill-group" style="margin-left:4px">
+                <button class="pill ${state.speedRange === 'day' ? 'active' : ''}" data-speed-range="day">全天 24h</button>
+                <button class="pill ${state.speedRange === 'active' ? 'active' : ''}" data-speed-range="active">活跃区间</button>
+              </div>
             </div>
             <div class="muted mono" style="font-size:12px" id="dSpeedPeak">加载速率...</div>
           </div>
-          <div class="speed-box"><canvas id="speedCanvas"></canvas></div>
+          <div class="speed-box">
+            <canvas id="speedCanvas"></canvas>
+            <div class="speed-crosshair" id="speedCrosshair"></div>
+          </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 8px;gap:8px;flex-wrap:wrap">
             <strong style="font-size:13.5px">每日流量与峰值速率 (${daily.length} 天 · 点击日期行可查看当天速率曲线)</strong>
             <button class="sm" id="exportDailyCsv">⬇ 导出每日 CSV</button>
@@ -1054,6 +1234,13 @@
           const idx = dates.indexOf($('dSpeedDateSelect').value);
           if (idx > 0) switchSpeedDate(dates[idx - 1]);
         };
+        body.querySelectorAll('[data-speed-range]').forEach(btn => {
+          btn.onclick = () => {
+            state.speedRange = btn.dataset.speedRange;
+            body.querySelectorAll('[data-speed-range]').forEach(b => b.classList.toggle('active', b === btn));
+            drawSpeedChart(speedPointsCache);
+          };
+        });
         body.querySelectorAll('[data-speed-date]').forEach(tr => {
           if (tr.dataset.speedDate === selDate) tr.style.background = 'var(--accent-soft)';
           tr.onclick = () => switchSpeedDate(tr.dataset.speedDate);
@@ -1068,38 +1255,91 @@
 
       if (state.drawerTab === 'ips') {
         const ips = Array.isArray(detail.ips) ? detail.ips : [];
+        const activeIps = Array.isArray(detail.activeIps) ? detail.activeIps : ips.filter(i => i.isActive);
+        const winMin = Math.max(1, Math.round((detail.activeWindowSeconds || 180) / 60));
+
+        const renderIpCard = (ip, highlightActive) => {
+          const cleanIp = normalizeIP(ip.ip);
+          const cachedGeo = geoCache[cleanIp];
+          const isAct = Boolean(ip.isActive || highlightActive);
+          return `
+            <div class="ip-card ${isAct ? 'active-ip' : ''}">
+              <div class="ip-card-top">
+                <div class="ip-addr-wrap">
+                  <span class="dot ${isAct ? 'on' : 'off'}" title="${isAct ? '当前正在使用' : '历史记录'}"></span>
+                  <span class="ip-addr" data-copy="${esc(cleanIp)}" title="点击复制 IP">${esc(cleanIp)}</span>
+                  ${isAct ? '<span class="badge ok" style="font-size:10.5px;padding:1px 7px">当前使用</span>' : ''}
+                </div>
+                <div>
+                  ${cachedGeo
+                    ? `<span class="badge muted" style="font-size:11px;white-space:normal;text-align:left">📍 ${esc(cachedGeo)}</span>`
+                    : `<button class="sm" data-geo-ip="${esc(cleanIp)}">🔍 查归属地</button>`}
+                </div>
+              </div>
+              <div class="ip-card-meta">
+                <span>检测 <strong>${ip.hits || 0}</strong> 次</span>
+                <span>近似 <span class="up">↑ ${fmtBytes(ip.approxUp)}</span> · <span class="down">↓ ${fmtBytes(ip.approxDown)}</span></span>
+                <span>最近活跃: <strong>${fmtTime(ip.lastSeen)}</strong></span>
+                <span>首次: ${fmtTime(ip.firstSeen)}</span>
+              </div>
+            </div>
+          `;
+        };
+
+        const renderHistoryList = (filterQ = '') => {
+          const q = filterQ.trim().toLowerCase();
+          const filtered = q ? ips.filter(i => {
+            const clean = normalizeIP(i.ip).toLowerCase();
+            const geo = (geoCache[normalizeIP(i.ip)] || '').toLowerCase();
+            return clean.includes(q) || geo.includes(q);
+          }) : ips;
+          const el = $('ipHistoryList');
+          if (!el) return;
+          el.innerHTML = filtered.length
+            ? filtered.map(ip => renderIpCard(ip, false)).join('')
+            : '<div class="muted" style="padding:14px;text-align:center;border:1px dashed var(--border);border-radius:10px">暂无匹配的历史 IP 记录</div>';
+        };
+
         body.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
-            <span class="muted" style="font-size:12px">说明：同一时刻仅单个 IP 在线时会将增量流量近似归因到该 IP（IPv6 已自动去除方括号）。点击 IP 可复制。</span>
-            <div style="display:flex;gap:6px">
-              ${ips.length ? '<button class="sm" id="batchGeoBtn">🌐 批量查归属地</button>' : ''}
-              <button class="sm" id="exportIpCsv">⬇ 导出 IP CSV</button>
+          <div class="ip-section">
+            <div class="ip-section-head">
+              <div class="ip-section-title">
+                <span class="dot ${activeIps.length ? 'on' : 'off'}"></span>
+                <span>当前使用 IP (${activeIps.length})</span>
+                <span class="muted" style="font-size:12px;font-weight:400">近 ${winMin} 分钟内有连接活动</span>
+                ${activeIps.length >= 2 ? `<span class="badge warn">${activeIps.length} 个 IP 同时使用</span>` : ''}
+              </div>
+            </div>
+            <div class="ip-list">
+              ${activeIps.length
+                ? activeIps.map(ip => renderIpCard(ip, true)).join('')
+                : `<div class="muted" style="padding:12px 14px;border:1px dashed var(--border);border-radius:10px;font-size:12.5px">当前暂无活跃连接 IP（近 ${winMin} 分钟内无活动）</div>`}
             </div>
           </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>IP 地址</th><th>归属地 / ASN</th><th>检测次数</th><th>近似上传</th><th>近似下载</th><th>首次出现</th><th>最近活跃</th></tr></thead>
-              <tbody>
-                ${ips.length ? ips.map(ip => {
-                  const cleanIp = normalizeIP(ip.ip);
-                  const cachedGeo = geoCache[cleanIp];
-                  return `
-                  <tr>
-                    <td><span class="domain-text mono-copy" data-copy="${esc(cleanIp)}">${esc(cleanIp)}</span></td>
-                    <td>${cachedGeo
-                      ? `<span class="muted" style="font-size:12px">${esc(cachedGeo)}</span>`
-                      : `<button class="sm" data-geo-ip="${esc(cleanIp)}">🔍 查归属地</button>`}</td>
-                    <td class="mono">${ip.hits}</td>
-                    <td class="mono up">${fmtBytes(ip.approxUp)}</td>
-                    <td class="mono down">${fmtBytes(ip.approxDown)}</td>
-                    <td class="mono muted">${fmtTime(ip.firstSeen)}</td>
-                    <td class="mono muted">${fmtTime(ip.lastSeen)}</td>
-                  </tr>`;
-                }).join('') : '<tr><td colspan="7" class="muted">暂无历史 IP 记录</td></tr>'}
-              </tbody>
-            </table>
+
+          <div class="ip-section">
+            <div class="ip-section-head">
+              <div class="ip-section-title">
+                <span>🕘 历史连接 IP (${ips.length})</span>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                ${ips.length > 4 ? `<input id="ipFilterInput" placeholder="筛选 IP / 归属地..." value="${esc(state.ipQuery)}" style="min-width:160px;padding:4px 9px;font-size:12px">` : ''}
+                ${ips.length ? '<button class="sm" id="batchGeoBtn">🌐 批量查归属地</button>' : ''}
+                <button class="sm" id="exportIpCsv">⬇ 导出 IP CSV</button>
+              </div>
+            </div>
+            <div class="muted" style="font-size:12px;margin-bottom:8px">说明：同一时刻仅单个 IP 在线时会将增量流量近似归因到该 IP；点击 IP 地址即可复制。</div>
+            <div class="ip-list" id="ipHistoryList"></div>
           </div>
         `;
+        renderHistoryList(state.ipQuery);
+        const ipFilterEl = $('ipFilterInput');
+        if (ipFilterEl) {
+          ipFilterEl.oninput = (e) => {
+            state.ipQuery = e.target.value;
+            renderHistoryList(state.ipQuery);
+          };
+        }
         const batchBtn = $('batchGeoBtn');
         if (batchBtn) {
           batchBtn.onclick = async () => {
@@ -1112,7 +1352,13 @@
               const ip = btn.dataset.geoIp;
               try {
                 const loc = await lookupGeoIP(ip);
-                btn.replaceWith(Object.assign(document.createElement('span'), { className: 'muted', style: 'font-size:12px', textContent: loc }));
+                body.querySelectorAll(`[data-geo-ip="${CSS.escape(ip)}"]`).forEach(b => {
+                  b.replaceWith(Object.assign(document.createElement('span'), {
+                    className: 'badge muted',
+                    style: 'font-size:11px;white-space:normal;text-align:left',
+                    textContent: '📍 ' + loc,
+                  }));
+                });
               } catch {
                 btn.textContent = '重试';
               }
@@ -1123,10 +1369,10 @@
           };
         }
         $('exportIpCsv').onclick = () => {
-          exportCSV(`${detail.email}-ips.csv`, ['IP', '归属地', '检测次数', '近似上传(Bytes)', '近似下载(Bytes)', '首次', '最近'],
+          exportCSV(`${detail.email}-ips.csv`, ['IP', '当前在用', '归属地', '检测次数', '近似上传(Bytes)', '近似下载(Bytes)', '首次', '最近'],
             ips.map(i => {
               const clean = normalizeIP(i.ip);
-              return [clean, geoCache[clean] || '', i.hits, i.approxUp, i.approxDown, i.firstSeen, i.lastSeen];
+              return [clean, i.isActive ? '是' : '否', geoCache[clean] || '', i.hits, i.approxUp, i.approxDown, i.firstSeen, i.lastSeen];
             }));
         };
         return;
@@ -1153,7 +1399,7 @@
           </div>
           <div class="pill-group" id="domTagPills" style="margin-bottom:8px"></div>
           <div class="muted" style="font-size:12px;margin-bottom:8px" id="domMetaText">加载中...</div>
-          <div class="table-wrap" id="domTableContainer"></div>
+          <div id="domTableContainer"></div>
         `;
         $('domScopeDate').onclick = () => { state.domainScope = 'date'; renderDrawerTab(); };
         $('domScopeAll').onclick = () => { state.domainScope = 'all'; renderDrawerTab(); };
@@ -1172,12 +1418,25 @@
       const res = await apiFetch(`./api/client/speed?email=${encodeURIComponent(email)}&date=${encodeURIComponent(date)}&bucket=60`);
       speedPointsCache = Array.isArray(res.points) ? res.points : [];
       speedBucketSecCache = Number(res.bucketSeconds) || 60;
+      speedDayStartCache = Number(res.dayStart) || 0;
+      speedDayEndCache = Number(res.dayEnd) || 0;
       $('dSpeedPeak').innerHTML = `当日 <span class="up">↑ ${fmtBytes(res.dayUp)}</span> / <span class="down">↓ ${fmtBytes(res.dayDown)}</span> · 峰值 <span class="up">↑ ${fmtSpeed(res.peakUpBps)}</span> / <span class="down">↓ ${fmtSpeed(res.peakDownBps)}</span>`;
       drawSpeedChart(speedPointsCache);
     }
 
+    function fmtRulerTime(ts, dayStart) {
+      if (dayStart > 0) {
+        const sec = Math.max(0, Math.round(ts - dayStart));
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+      }
+      const dt = new Date(ts * 1000);
+      return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    }
+
     function expandSpeedGaps(points, stepSec) {
-      if (!points || points.length < 2) return points || [];
+      if (!points || !points.length) return [];
       const out = [];
       for (let i = 0; i < points.length; i++) {
         const cur = points[i];
@@ -1199,10 +1458,12 @@
     function drawSpeedChart(points) {
       const canvas = $('speedCanvas');
       if (!canvas) return;
+      const crossEl = $('speedCrosshair');
+      if (crossEl) crossEl.style.display = 'none';
       const rect = canvas.parentElement.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const w = Math.max(300, Math.floor(rect.width));
-      const h = 220;
+      const h = 225;
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       const ctx = canvas.getContext('2d');
@@ -1224,11 +1485,33 @@
       const stepSec = speedBucketSecCache || 60;
       const plotPoints = expandSpeedGaps(points, stepSec);
 
-      const padL = 66, padR = 14, padT = 14, padB = 26;
+      const padL = 66, padR = 16, padT = 14, padB = 28;
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
       const maxY = Math.max(1024, ...plotPoints.map(p => Math.max(p.upBps || 0, p.downBps || 0)));
 
+      // Determine X-axis range (full 24h vs active span snapped to 30m edges)
+      const dayStart = speedDayStartCache || 0;
+      const dayEnd = speedDayEndCache || 0;
+      let t0, t1;
+      if (state.speedRange === 'day' && dayStart > 0 && dayEnd > dayStart) {
+        t0 = dayStart;
+        t1 = dayEnd;
+      } else {
+        const firstT = plotPoints[0].t;
+        const lastT = plotPoints[plotPoints.length - 1].t;
+        const anchor = dayStart > 0 ? dayStart : Math.floor(firstT / 86400) * 86400;
+        t0 = anchor + Math.floor((firstT - 900 - anchor) / 1800) * 1800;
+        t1 = anchor + Math.ceil((lastT + 900 - anchor) / 1800) * 1800;
+        if (dayStart > 0) t0 = Math.max(dayStart, t0);
+        if (dayEnd > dayStart) t1 = Math.min(dayEnd, t1);
+        if (t1 - t0 < 3600) t1 = t0 + 3600;
+      }
+      const span = Math.max(stepSec, t1 - t0);
+      const xOf = (t) => padL + ((t - t0) / span) * plotW;
+      const yOf = (v) => padT + plotH - (v / maxY) * plotH;
+
+      // Horizontal Y-axis gridlines
       ctx.strokeStyle = borderColor;
       ctx.lineWidth = 1;
       ctx.fillStyle = mutedColor;
@@ -1242,24 +1525,93 @@
         ctx.fillText(fmtSpeed(maxY * (1 - i / 3)), 4, y + 4);
       }
 
-      const t0 = plotPoints[0].t;
-      const t1 = Math.max(t0 + stepSec, plotPoints[plotPoints.length - 1].t);
-      const xOf = (t) => padL + ((t - t0) / (t1 - t0)) * plotW;
-      const yOf = (v) => padT + plotH - (v / maxY) * plotH;
+      // Vertical time ruler: 30m minor ticks + 1h major dashed gridlines + non-overlapping HH:MM labels
+      const anchorOrigin = dayStart > 0 ? dayStart : (Math.floor(t0 / 3600) * 3600);
+      const minorPx = (1800 / span) * plotW;
+      const majorPx = (3600 / span) * plotW;
+      if (minorPx >= 6) {
+        ctx.save();
+        ctx.strokeStyle = borderColor;
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1;
+        const firstMinor = anchorOrigin + Math.ceil((t0 - anchorOrigin) / 1800) * 1800;
+        for (let ts = firstMinor; ts <= t1; ts += 1800) {
+          const x = xOf(ts);
+          const isHour = ((ts - anchorOrigin) % 3600) === 0;
+          if (!isHour) {
+            ctx.beginPath();
+            ctx.moveTo(x, padT + plotH);
+            ctx.lineTo(x, padT + plotH + 4);
+            ctx.stroke();
+            if (minorPx >= 14) {
+              ctx.save();
+              ctx.globalAlpha = 0.18;
+              ctx.setLineDash([2, 4]);
+              ctx.beginPath();
+              ctx.moveTo(x, padT);
+              ctx.lineTo(x, padT + plotH);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
+        ctx.restore();
+      }
+      if (majorPx >= 12) {
+        ctx.save();
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = 1;
+        const firstHour = anchorOrigin + Math.ceil((t0 - anchorOrigin) / 3600) * 3600;
+        for (let ts = firstHour; ts <= t1; ts += 3600) {
+          const x = xOf(ts);
+          ctx.save();
+          ctx.globalAlpha = 0.55;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x, padT);
+          ctx.lineTo(x, padT + plotH);
+          ctx.stroke();
+          ctx.restore();
+          ctx.beginPath();
+          ctx.moveTo(x, padT + plotH);
+          ctx.lineTo(x, padT + plotH + 7);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
-      // X labels
-      for (let i = 0; i <= 4; i++) {
-        const ts = t0 + ((t1 - t0) * i) / 4;
-        const dt = new Date(ts * 1000);
-        const lbl = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-        const x = padL + (plotW * i) / 4;
-        ctx.fillText(lbl, Math.min(w - 36, Math.max(padL, x - 14)), h - 6);
+      const labelSteps = [1800, 3600, 7200, 10800, 14400, 21600];
+      let labelStep = 21600;
+      for (const s of labelSteps) {
+        if ((s / span) * plotW >= 42) {
+          labelStep = s;
+          break;
+        }
+      }
+      ctx.fillStyle = mutedColor;
+      ctx.font = '10px monospace';
+      const firstLbl = anchorOrigin + Math.ceil((t0 - anchorOrigin) / labelStep) * labelStep;
+      for (let ts = firstLbl; ts <= t1; ts += labelStep) {
+        const lbl = fmtRulerTime(ts, dayStart);
+        const x = xOf(ts);
+        const tw = ctx.measureText(lbl).width;
+        const drawX = Math.min(w - padR - tw, Math.max(padL, x - tw / 2));
+        ctx.fillText(lbl, drawX, h - 6);
+      }
+
+      // Pad edges down to 0 so lines drop cleanly to baseline inside full-24h view
+      const linePoints = plotPoints.slice();
+      if (linePoints[0].t - stepSec >= t0) {
+        linePoints.unshift({ t: linePoints[0].t - stepSec, upBps: 0, downBps: 0 });
+      }
+      if (linePoints[linePoints.length - 1].t + stepSec <= t1) {
+        linePoints.push({ t: linePoints[linePoints.length - 1].t + stepSec, upBps: 0, downBps: 0 });
       }
 
       const drawLine = (key, color, fillAlpha) => {
         ctx.beginPath();
-        plotPoints.forEach((p, idx) => {
-          const x = xOf(p.t);
+        linePoints.forEach((p, idx) => {
+          const x = Math.min(w - padR, Math.max(padL, xOf(p.t)));
           const y = yOf(p[key] || 0);
           if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         });
@@ -1267,8 +1619,8 @@
         ctx.lineWidth = 1.8;
         ctx.stroke();
 
-        ctx.lineTo(xOf(plotPoints[plotPoints.length - 1].t), padT + plotH);
-        ctx.lineTo(xOf(plotPoints[0].t), padT + plotH);
+        ctx.lineTo(Math.min(w - padR, Math.max(padL, xOf(linePoints[linePoints.length - 1].t))), padT + plotH);
+        ctx.lineTo(Math.min(w - padR, Math.max(padL, xOf(linePoints[0].t))), padT + plotH);
         ctx.closePath();
         ctx.fillStyle = fillAlpha;
         ctx.fill();
@@ -1277,27 +1629,54 @@
       drawLine('downBps', downColor, 'rgba(56, 189, 248, 0.14)');
       drawLine('upBps', upColor, 'rgba(52, 211, 153, 0.10)');
 
-      // Hover tooltip (interpolated across zero gaps too)
-      canvas.onmousemove = (ev) => {
+      const showTipAt = (clientX, clientY) => {
         const r = canvas.getBoundingClientRect();
-        const mx = ev.clientX - r.left;
-        if (mx < padL || mx > w - padR) { $('chartTooltip').style.display = 'none'; return; }
+        const mx = clientX - r.left;
+        if (mx < padL || mx > w - padR) {
+          $('chartTooltip').style.display = 'none';
+          if (crossEl) crossEl.style.display = 'none';
+          return;
+        }
         const ratio = (mx - padL) / plotW;
-        const targetT = t0 + ratio * (t1 - t0);
-        let best = plotPoints[0], bestD = Infinity;
+        const targetT = t0 + ratio * span;
+        let best = null, bestD = Infinity;
         for (const p of plotPoints) {
           const dist = Math.abs(p.t - targetT);
           if (dist < bestD) { bestD = dist; best = p; }
         }
-        const dt = new Date(best.t * 1000);
-        const hm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+        const nearSample = best && bestD <= Math.max(stepSec * 1.5, span / 80);
+        const displayT = nearSample ? best.t : Math.round(targetT / stepSec) * stepSec;
+        const upVal = nearSample ? best.upBps : 0;
+        const downVal = nearSample ? best.downBps : 0;
+        if (crossEl) {
+          crossEl.style.display = 'block';
+          crossEl.style.left = Math.min(w - padR, Math.max(padL, xOf(displayT))) + 'px';
+        }
+        const hm = fmtRulerTime(displayT, dayStart);
         const tip = $('chartTooltip');
         tip.style.display = 'block';
-        tip.style.left = (ev.clientX + 12) + 'px';
-        tip.style.top = (ev.clientY - 12) + 'px';
-        tip.innerHTML = `<div><strong>${hm}</strong></div><div class="up">↑ ${fmtSpeed(best.upBps)}</div><div class="down">↓ ${fmtSpeed(best.downBps)}</div>`;
+        tip.style.left = Math.min(window.innerWidth - 150, clientX + 12) + 'px';
+        tip.style.top = Math.max(12, clientY - 12) + 'px';
+        tip.innerHTML = `<div><strong>${hm}</strong></div><div class="up">↑ ${fmtSpeed(upVal)}</div><div class="down">↓ ${fmtSpeed(downVal)}</div>`;
       };
-      canvas.onmouseleave = () => { $('chartTooltip').style.display = 'none'; };
+
+      canvas.onmousemove = (ev) => showTipAt(ev.clientX, ev.clientY);
+      canvas.onmouseleave = () => {
+        $('chartTooltip').style.display = 'none';
+        if (crossEl) crossEl.style.display = 'none';
+      };
+      canvas.ontouchstart = (ev) => {
+        if (ev.touches && ev.touches[0]) showTipAt(ev.touches[0].clientX, ev.touches[0].clientY);
+      };
+      canvas.ontouchmove = (ev) => {
+        if (ev.touches && ev.touches[0]) showTipAt(ev.touches[0].clientX, ev.touches[0].clientY);
+      };
+      canvas.ontouchend = () => {
+        setTimeout(() => {
+          $('chartTooltip').style.display = 'none';
+          if (crossEl) crossEl.style.display = 'none';
+        }, 1200);
+      };
     }
 
     async function loadDomainsTable() {
@@ -1338,35 +1717,35 @@
 
       $('domMetaText').textContent = `显示 ${rows.length} / 共 ${res.total || rows.length} 条独立目标，累计 ${totalHits} 次访问（点击目标可复制）`;
 
-      $('domTableContainer').innerHTML = `
-        <table>
-          <thead><tr><th>目标域名 / 地址</th><th>标签 / 协议</th><th>出站</th><th>访问次数</th><th>首次</th><th>最近访问</th></tr></thead>
-          <tbody>
-            ${rows.length ? rows.map(r => {
-              const outCls = r.outbound === 'blocked' ? 'err' : r.outbound === 'direct' ? 'muted' : 'accent';
-              const pct = Math.max(4, Math.round(((r.hits || 0) / maxHits) * 100));
-              // Insert <wbr> around dots so browser extensions don't mis-highlight or wrap awkwardly, while data-copy holds clean value
-              const safeDisplay = esc(r.domain).replace(/\./g, '.<wbr>');
-              const tagHtml = renderTagBadges(r.tags, r.proto);
-              return `
-                <tr>
-                  <td class="domain-cell">
-                    <div class="domain-item">
-                      <span class="domain-text" data-copy="${esc(r.domain)}" title="点击复制">${safeDisplay}</span>
-                      <div class="hit-bar"><div class="hit-bar-fill" style="width:${pct}%"></div></div>
-                    </div>
-                  </td>
-                  <td>${tagHtml || '<span class="muted">-</span>'}</td>
-                  <td><span class="badge ${outCls}">${esc(r.outbound || '-')}</span></td>
-                  <td class="mono">${r.hits}</td>
-                  <td class="mono muted">${fmtTime(r.firstSeen)}</td>
-                  <td class="mono muted">${fmtTime(r.lastSeen)}</td>
-                </tr>
-              `;
-            }).join('') : '<tr><td colspan="6" class="muted" style="text-align:center;padding:18px">暂无域名访问记录</td></tr>'}
-          </tbody>
-        </table>
-      `;
+      $('domTableContainer').innerHTML = rows.length ? `
+        <div class="dom-list">
+          ${rows.map(r => {
+            const outCls = r.outbound === 'blocked' ? 'err' : r.outbound === 'direct' ? 'muted' : 'accent';
+            const pct = Math.max(4, Math.round(((r.hits || 0) / maxHits) * 100));
+            const tagHtml = renderTagBadges(r.tags, r.proto);
+            const firstShort = fmtTime(r.firstSeen).slice(5, 16);
+            const lastShort = fmtTime(r.lastSeen).slice(5, 19);
+            return `
+              <div class="dom-row">
+                <div class="dom-row-top">
+                  <span class="dom-domain" data-copy="${esc(r.domain)}" title="点击复制: ${esc(r.domain)}">${esc(r.domain)}</span>
+                  <div class="dom-right">
+                    <span class="badge ${outCls}">${esc(r.outbound || '-')}</span>
+                    <span class="mono" style="font-size:12.5px;font-weight:700">${r.hits} 次</span>
+                  </div>
+                </div>
+                <div class="dom-row-meta">
+                  <div class="dom-tags-wrap">
+                    <div class="hit-bar" title="访问占比 ${pct}%"><div class="hit-bar-fill" style="width:${pct}%"></div></div>
+                    ${tagHtml || '<span class="muted" style="font-size:11px">未分类</span>'}
+                  </div>
+                  <div class="dom-times" title="首次 ${fmtTime(r.firstSeen)} / 最近 ${fmtTime(r.lastSeen)}">首 ${firstShort} · 近 ${lastShort}</div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : '<div class="muted" style="text-align:center;padding:20px;border:1px dashed var(--border);border-radius:10px">暂无域名访问记录</div>';
 
       const expBtn = $('exportDomCsv');
       if (expBtn) {
@@ -1474,7 +1853,7 @@
       const toGB = (b) => ((Number(b || 0)) / (1024 ** 3)).toFixed(2);
       const toMB = (b) => ((Number(b || 0)) / (1024 ** 2)).toFixed(2);
       exportCSV(`xui-monitor-${state.date || 'overview'}.csv`,
-        ['客户端', '分组', '备注', '状态', '在线', '今日合计(MB)', '累计总计(GB)', '当前周期(GB)', '配额(GB)', '配额使用率', '历史IP数', '域名数', '最近在线', '今日上传(B)', '今日下载(B)', '累计上传(B)', '累计下载(B)'],
+        ['客户端', '分组', '备注', '状态', '在线', '今日合计(MB)', '累计总计(GB)', '当前周期(GB)', '配额(GB)', '配额使用率', '当前在用IP数', '历史IP数', '域名数', '最近在线', '今日上传(B)', '今日下载(B)', '累计上传(B)', '累计下载(B)'],
         list.map(c => {
           const todaySum = (c.todayUp || 0) + (c.todayDown || 0);
           const totalSum = (c.totalUp || 0) + (c.totalDown || 0);
@@ -1483,7 +1862,7 @@
           return [
             c.email, c.group || '', c.comment || '', c.enabled === false ? '禁用' : '启用', c.online ? '在线' : '离线',
             toMB(todaySum), toGB(totalSum), toGB(curSum), c.quotaTotal > 0 ? toGB(c.quotaTotal) : '不限', pct,
-            c.ipCount, c.domainCount, fmtTime(c.lastOnline), c.todayUp, c.todayDown, c.totalUp, c.totalDown
+            c.activeIpCount || 0, c.ipCount, c.domainCount, fmtTime(c.lastOnline), c.todayUp, c.todayDown, c.totalUp, c.totalDown
           ];
         }));
     };
@@ -1529,7 +1908,13 @@
         geoBtn.textContent = '查询中...';
         try {
           const loc = await lookupGeoIP(ip);
-          geoBtn.replaceWith(Object.assign(document.createElement('span'), { className: 'muted', style: 'font-size:12px', textContent: loc }));
+          document.querySelectorAll(`[data-geo-ip="${CSS.escape(ip)}"]`).forEach(b => {
+            b.replaceWith(Object.assign(document.createElement('span'), {
+              className: 'badge muted',
+              style: 'font-size:11px;white-space:normal;text-align:left',
+              textContent: '📍 ' + loc,
+            }));
+          });
         } catch (err) {
           geoBtn.disabled = false;
           geoBtn.textContent = '重试';

@@ -45,6 +45,8 @@ type cachedCounts struct {
 	dirty         bool
 }
 
+const DefaultActiveIPWindowSeconds int64 = 180
+
 // Store persists traffic, speed buckets, IP history, and domain history in SQLite.
 type Store struct {
 	db  *sql.DB
@@ -54,6 +56,7 @@ type Store struct {
 	onlineSet     map[string]bool
 	lastTrafficAt map[string]int64
 	recentIPs     map[string]map[string]int64
+	logIPs        map[string]map[string]int64
 	clientCache   map[string]cachedClientState
 	ipLastSeen    map[string]int64
 	counts        cachedCounts
@@ -61,54 +64,65 @@ type Store struct {
 	lastPollAt    time.Time
 }
 
+type ActiveNodeIPEntry struct {
+	IP       string   `json:"ip"`
+	LastSeen int64    `json:"lastSeen"`
+	Emails   []string `json:"emails"`
+}
+
 // OverviewResponse is returned by GET /api/overview.
 type OverviewResponse struct {
-	Date            string                `json:"date"`
-	ServerNow       int64                 `json:"serverNow"`
-	TodayUp         int64                 `json:"todayUp"`
-	TodayDown       int64                 `json:"todayDown"`
-	TotalUp         int64                 `json:"totalUp"`
-	TotalDown       int64                 `json:"totalDown"`
-	ActiveClients   int                   `json:"activeClients"`
-	OnlineClients   int                   `json:"onlineClients"`
-	UniqueIPs       int                   `json:"uniqueIps"`
-	UniqueDomains   int                   `json:"uniqueDomains"`
-	AvailableDates  []string              `json:"availableDates"`
-	AvailableGroups []string              `json:"availableGroups"`
-	DailySeries     []DailyTrafficRow     `json:"dailySeries"`
-	ServerStatus    *ServerStatus         `json:"serverStatus,omitempty"`
-	Clients         []ClientOverviewEntry `json:"clients"`
+	Date                string                `json:"date"`
+	ServerNow           int64                 `json:"serverNow"`
+	TodayUp             int64                 `json:"todayUp"`
+	TodayDown           int64                 `json:"todayDown"`
+	TotalUp             int64                 `json:"totalUp"`
+	TotalDown           int64                 `json:"totalDown"`
+	ActiveClients       int                   `json:"activeClients"`
+	OnlineClients       int                   `json:"onlineClients"`
+	ActiveIPs           int                   `json:"activeIps"`
+	ActiveWindowSeconds int64                 `json:"activeWindowSeconds"`
+	ActiveIPList        []ActiveNodeIPEntry   `json:"activeIpList,omitempty"`
+	UniqueIPs           int                   `json:"uniqueIps"`
+	UniqueDomains       int                   `json:"uniqueDomains"`
+	AvailableDates      []string              `json:"availableDates"`
+	AvailableGroups     []string              `json:"availableGroups"`
+	DailySeries         []DailyTrafficRow     `json:"dailySeries"`
+	ServerStatus        *ServerStatus         `json:"serverStatus,omitempty"`
+	Clients             []ClientOverviewEntry `json:"clients"`
 }
 
 type ClientOverviewEntry struct {
-	Email       string `json:"email"`
-	Group       string `json:"group"`
-	Comment     string `json:"comment"`
-	Enabled     bool   `json:"enabled"`
-	Online      bool   `json:"online"`
-	CurrentUp   int64  `json:"currentUp"`
-	CurrentDown int64  `json:"currentDown"`
-	QuotaTotal  int64  `json:"quotaTotal"`
-	ExpiryTime  int64  `json:"expiryTime"`
-	TodayUp     int64  `json:"todayUp"`
-	TodayDown   int64  `json:"todayDown"`
-	TotalUp     int64  `json:"totalUp"`
-	TotalDown   int64  `json:"totalDown"`
-	IPCount     int    `json:"ipCount"`
-	DomainCount int    `json:"domainCount"`
-	LastOnline  int64  `json:"lastOnline"`
+	Email         string `json:"email"`
+	Group         string `json:"group"`
+	Comment       string `json:"comment"`
+	Enabled       bool   `json:"enabled"`
+	Online        bool   `json:"online"`
+	CurrentUp     int64  `json:"currentUp"`
+	CurrentDown   int64  `json:"currentDown"`
+	QuotaTotal    int64  `json:"quotaTotal"`
+	ExpiryTime    int64  `json:"expiryTime"`
+	TodayUp       int64  `json:"todayUp"`
+	TodayDown     int64  `json:"todayDown"`
+	TotalUp       int64  `json:"totalUp"`
+	TotalDown     int64  `json:"totalDown"`
+	ActiveIPCount int    `json:"activeIpCount"`
+	IPCount       int    `json:"ipCount"`
+	DomainCount   int    `json:"domainCount"`
+	LastOnline    int64  `json:"lastOnline"`
 }
 
 // ClientBatchSummary is returned by GET /api/clients/batch-summary for Violentmonkey.
 type ClientBatchSummary struct {
-	Email       string `json:"email"`
-	Online      bool   `json:"online"`
-	TodayUp     int64  `json:"todayUp"`
-	TodayDown   int64  `json:"todayDown"`
-	TotalUp     int64  `json:"totalUp"`
-	TotalDown   int64  `json:"totalDown"`
-	IPCount     int    `json:"ipCount"`
-	DomainCount int    `json:"domainCount"`
+	Email         string `json:"email"`
+	Online        bool   `json:"online"`
+	TodayUp       int64  `json:"todayUp"`
+	TodayDown     int64  `json:"todayDown"`
+	TotalUp       int64  `json:"totalUp"`
+	TotalDown     int64  `json:"totalDown"`
+	ActiveIPCount int    `json:"activeIpCount"`
+	IPCount       int    `json:"ipCount"`
+	DomainCount   int    `json:"domainCount"`
 }
 
 type DailyTrafficRow struct {
@@ -126,23 +140,27 @@ type IPHistoryRow struct {
 	Hits       int64  `json:"hits"`
 	ApproxUp   int64  `json:"approxUp"`
 	ApproxDown int64  `json:"approxDown"`
+	IsActive   bool   `json:"isActive,omitempty"`
 }
 
 type ClientDetailResponse struct {
-	Email       string            `json:"email"`
-	Group       string            `json:"group"`
-	Comment     string            `json:"comment"`
-	Enabled     bool              `json:"enabled"`
-	Online      bool              `json:"online"`
-	CurrentUp   int64             `json:"currentUp"`
-	CurrentDown int64             `json:"currentDown"`
-	TotalUp     int64             `json:"totalUp"`
-	TotalDown   int64             `json:"totalDown"`
-	QuotaTotal  int64             `json:"quotaTotal"`
-	ExpiryTime  int64             `json:"expiryTime"`
-	LastOnline  int64             `json:"lastOnline"`
-	Daily       []DailyTrafficRow `json:"daily"`
-	IPs         []IPHistoryRow    `json:"ips"`
+	Email               string            `json:"email"`
+	Group               string            `json:"group"`
+	Comment             string            `json:"comment"`
+	Enabled             bool              `json:"enabled"`
+	Online              bool              `json:"online"`
+	CurrentUp           int64             `json:"currentUp"`
+	CurrentDown         int64             `json:"currentDown"`
+	TotalUp             int64             `json:"totalUp"`
+	TotalDown           int64             `json:"totalDown"`
+	QuotaTotal          int64             `json:"quotaTotal"`
+	ExpiryTime          int64             `json:"expiryTime"`
+	LastOnline          int64             `json:"lastOnline"`
+	ActiveIPCount       int               `json:"activeIpCount"`
+	ActiveWindowSeconds int64             `json:"activeWindowSeconds"`
+	ActiveIPs           []IPHistoryRow    `json:"activeIps"`
+	Daily               []DailyTrafficRow `json:"daily"`
+	IPs                 []IPHistoryRow    `json:"ips"`
 }
 
 type SpeedPoint struct {
@@ -156,6 +174,8 @@ type SpeedPoint struct {
 type SpeedSeriesResponse struct {
 	Email         string       `json:"email"`
 	Date          string       `json:"date"`
+	DayStart      int64        `json:"dayStart"`
+	DayEnd        int64        `json:"dayEnd"`
 	BucketSeconds int          `json:"bucketSeconds"`
 	DayUp         int64        `json:"dayUp"`
 	DayDown       int64        `json:"dayDown"`
@@ -244,6 +264,7 @@ func OpenStore(dbPath string, loc *time.Location) (*Store, error) {
 		loc:         loc,
 		onlineSet:   make(map[string]bool),
 		recentIPs:   make(map[string]map[string]int64),
+		logIPs:      make(map[string]map[string]int64),
 		clientCache: make(map[string]cachedClientState),
 		ipLastSeen:  make(map[string]int64),
 		counts: cachedCounts{
@@ -837,26 +858,115 @@ func calcCounterDelta(prev, curr int64) int64 {
 func (s *Store) singleActiveIP(email string, nowSec, windowSec int64) (string, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	ips := s.recentIPs[email]
-	if len(ips) == 0 {
-		return "", false
-	}
-	var candidate string
-	count := 0
 	cutoff := nowSec - windowSec
-	for ip, ts := range ips {
-		if ts >= cutoff {
-			candidate = ip
-			count++
-			if count > 1 {
-				return "", false
+	var candidate string
+	seen := make(map[string]bool)
+	checkMap := func(m map[string]int64) bool {
+		for ip, ts := range m {
+			if ts >= cutoff && !seen[ip] {
+				seen[ip] = true
+				candidate = ip
+				if len(seen) > 1 {
+					return false
+				}
 			}
 		}
+		return true
 	}
-	if count == 1 {
+	if !checkMap(s.recentIPs[email]) {
+		return "", false
+	}
+	if !checkMap(s.logIPs[email]) {
+		return "", false
+	}
+	if len(seen) == 1 {
 		return candidate, true
 	}
 	return "", false
+}
+
+func (s *Store) snapshotActiveIPs(nowSec, windowSec int64) (map[string]map[string]int64, []ActiveNodeIPEntry) {
+	if windowSec <= 0 {
+		windowSec = DefaultActiveIPWindowSeconds
+	}
+	cutoff := nowSec - windowSec
+	byEmail := make(map[string]map[string]int64)
+	type ipAgg struct {
+		lastSeen int64
+		emails   map[string]bool
+	}
+	byIP := make(map[string]*ipAgg)
+
+	add := func(email, ip string, ts int64) {
+		if email == "" || ip == "" || ts < cutoff {
+			return
+		}
+		m := byEmail[email]
+		if m == nil {
+			m = make(map[string]int64)
+			byEmail[email] = m
+		}
+		if prev, ok := m[ip]; !ok || ts > prev {
+			m[ip] = ts
+		}
+		agg := byIP[ip]
+		if agg == nil {
+			agg = &ipAgg{lastSeen: ts, emails: map[string]bool{email: true}}
+			byIP[ip] = agg
+		} else {
+			if ts > agg.lastSeen {
+				agg.lastSeen = ts
+			}
+			agg.emails[email] = true
+		}
+	}
+
+	s.mu.RLock()
+	for k, ts := range s.ipLastSeen {
+		if ts < cutoff {
+			continue
+		}
+		if idx := strings.IndexByte(k, 0); idx > 0 {
+			add(k[:idx], k[idx+1:], ts)
+		}
+	}
+	for email, ips := range s.recentIPs {
+		for ip, ts := range ips {
+			add(email, ip, ts)
+		}
+	}
+	for email, ips := range s.logIPs {
+		for ip, ts := range ips {
+			add(email, ip, ts)
+		}
+	}
+	s.mu.RUnlock()
+
+	list := make([]ActiveNodeIPEntry, 0, len(byIP))
+	for ip, agg := range byIP {
+		emails := make([]string, 0, len(agg.emails))
+		for em := range agg.emails {
+			emails = append(emails, em)
+		}
+		sort.Strings(emails)
+		list = append(list, ActiveNodeIPEntry{
+			IP:       ip,
+			LastSeen: agg.lastSeen,
+			Emails:   emails,
+		})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].LastSeen != list[j].LastSeen {
+			return list[i].LastSeen > list[j].LastSeen
+		}
+		return list[i].IP < list[j].IP
+	})
+	return byEmail, list
+}
+
+func (s *Store) GetActiveIPSnapshot() (int, []ActiveNodeIPEntry) {
+	_, list := s.snapshotActiveIPs(time.Now().Unix(), DefaultActiveIPWindowSeconds)
+	return len(list), list
 }
 
 // UpsertClientIPs persists observed client IPs permanently and refreshes recentIPs in memory.
@@ -1022,6 +1132,22 @@ func (s *Store) RecordDomainHits(hits []DomainHit) error {
 
 	s.mu.Lock()
 	s.counts.dirty = true
+	if s.logIPs == nil {
+		s.logIPs = make(map[string]map[string]int64)
+	}
+	for _, h := range hits {
+		if h.Email == "" || h.ClientIP == "" || h.UnixSec <= 0 {
+			continue
+		}
+		m := s.logIPs[h.Email]
+		if m == nil {
+			m = make(map[string]int64)
+			s.logIPs[h.Email] = m
+		}
+		if prev, ok := m[h.ClientIP]; !ok || h.UnixSec > prev {
+			m[h.ClientIP] = h.UnixSec
+		}
+	}
 	s.mu.Unlock()
 	return nil
 }
@@ -1158,16 +1284,20 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 	if err != nil {
 		return nil, err
 	}
+	activeByEmail, activeList := s.snapshotActiveIPs(now.Unix(), DefaultActiveIPWindowSeconds)
 
 	out := &OverviewResponse{
-		Date:            date,
-		ServerNow:       now.Unix(),
-		UniqueIPs:       uniqueIPs,
-		UniqueDomains:   uniqueDomains,
-		ServerStatus:    s.getServerStatus(),
-		AvailableGroups: []string{},
-		DailySeries:     []DailyTrafficRow{},
-		Clients:         []ClientOverviewEntry{},
+		Date:                date,
+		ServerNow:           now.Unix(),
+		ActiveIPs:           len(activeList),
+		ActiveWindowSeconds: DefaultActiveIPWindowSeconds,
+		ActiveIPList:        activeList,
+		UniqueIPs:           uniqueIPs,
+		UniqueDomains:       uniqueDomains,
+		ServerStatus:        s.getServerStatus(),
+		AvailableGroups:     []string{},
+		DailySeries:         []DailyTrafficRow{},
+		Clients:             []ClientOverviewEntry{},
 	}
 
 	rows, err := s.db.Query(`
@@ -1206,6 +1336,7 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		}
 		item.Enabled = enabledInt != 0
 		item.Online = onlineMap[item.Email]
+		item.ActiveIPCount = len(activeByEmail[item.Email])
 		item.IPCount = ipByEmail[item.Email]
 		item.DomainCount = domByEmail[item.Email]
 		if item.Group != "" && !groupSeen[item.Group] {
@@ -1280,6 +1411,7 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 	if err != nil {
 		return nil, err
 	}
+	activeByEmail, _ := s.snapshotActiveIPs(time.Now().Unix(), DefaultActiveIPWindowSeconds)
 
 	rows, err := s.db.Query(`
 		SELECT
@@ -1302,6 +1434,7 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 			return nil, err
 		}
 		item.Online = onlineMap[item.Email]
+		item.ActiveIPCount = len(activeByEmail[item.Email])
 		item.IPCount = ipByEmail[item.Email]
 		item.DomainCount = domByEmail[item.Email]
 		res[item.Email] = item
@@ -1315,9 +1448,11 @@ func (s *Store) GetClientDetail(email string, bucketSeconds ...int) (*ClientDeta
 		bSec = bucketSeconds[0]
 	}
 	detail := &ClientDetailResponse{
-		Email: email,
-		Daily: []DailyTrafficRow{},
-		IPs:   []IPHistoryRow{},
+		Email:               email,
+		ActiveWindowSeconds: DefaultActiveIPWindowSeconds,
+		ActiveIPs:           []IPHistoryRow{},
+		Daily:               []DailyTrafficRow{},
+		IPs:                 []IPHistoryRow{},
 	}
 	var enabledInt int
 	err := s.db.QueryRow(`SELECT client_group, comment, enabled, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, last_online FROM client_totals WHERE email = ?`, email).
@@ -1384,15 +1519,55 @@ func (s *Store) GetClientDetail(email string, bucketSeconds ...int) (*ClientDeta
 	if err != nil {
 		return nil, err
 	}
+	activeByEmail, _ := s.snapshotActiveIPs(time.Now().Unix(), DefaultActiveIPWindowSeconds)
+	activeForClient := activeByEmail[email]
+	seenInDB := make(map[string]bool)
 	for iRows.Next() {
 		var row IPHistoryRow
 		if err := iRows.Scan(&row.IP, &row.FirstSeen, &row.LastSeen, &row.Hits, &row.ApproxUp, &row.ApproxDown); err != nil {
 			_ = iRows.Close()
 			return nil, err
 		}
+		seenInDB[row.IP] = true
+		if activeTS, ok := activeForClient[row.IP]; ok {
+			if activeTS > row.LastSeen {
+				row.LastSeen = activeTS
+			}
+			row.IsActive = true
+			detail.ActiveIPs = append(detail.ActiveIPs, row)
+		}
 		detail.IPs = append(detail.IPs, row)
 	}
 	_ = iRows.Close()
+
+	// Include newly seen active IPs from access.log before the next 60s IP poll persists them.
+	for ip, ts := range activeForClient {
+		if seenInDB[ip] {
+			continue
+		}
+		row := IPHistoryRow{
+			IP:        ip,
+			FirstSeen: ts,
+			LastSeen:  ts,
+			Hits:      1,
+			IsActive:  true,
+		}
+		detail.ActiveIPs = append(detail.ActiveIPs, row)
+		detail.IPs = append(detail.IPs, row)
+	}
+	sort.Slice(detail.ActiveIPs, func(i, j int) bool {
+		if detail.ActiveIPs[i].LastSeen != detail.ActiveIPs[j].LastSeen {
+			return detail.ActiveIPs[i].LastSeen > detail.ActiveIPs[j].LastSeen
+		}
+		return detail.ActiveIPs[i].Hits > detail.ActiveIPs[j].Hits
+	})
+	sort.Slice(detail.IPs, func(i, j int) bool {
+		if detail.IPs[i].LastSeen != detail.IPs[j].LastSeen {
+			return detail.IPs[i].LastSeen > detail.IPs[j].LastSeen
+		}
+		return detail.IPs[i].Hits > detail.IPs[j].Hits
+	})
+	detail.ActiveIPCount = len(detail.ActiveIPs)
 
 	return detail, nil
 }
@@ -1471,6 +1646,8 @@ func (s *Store) GetClientSpeed(email, date string, baseBucketSeconds, displayBuc
 	return &SpeedSeriesResponse{
 		Email:         email,
 		Date:          date,
+		DayStart:      startSec,
+		DayEnd:        endSec,
 		BucketSeconds: displayBucketSeconds,
 		DayUp:         dayUp,
 		DayDown:       dayDown,

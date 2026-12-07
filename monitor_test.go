@@ -545,3 +545,105 @@ func TestExtendedDomainTaggingRules(t *testing.T) {
 		}
 	}
 }
+
+func TestActiveIPTrackingAndSpeedDayBounds(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Now().In(store.loc)
+	today := now.Format("2006-01-02")
+
+	_ = store.ApplyTrafficSnapshot(now.Add(-2*time.Minute), &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "alice", Enable: true, Up: 100, Down: 200},
+			{Email: "bob", Enable: true, Up: 100, Down: 200},
+		},
+	}, 60, nil)
+	_ = store.ApplyTrafficSnapshot(now.Add(-10*time.Second), &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "alice", Enable: true, Up: 300, Down: 600},
+			{Email: "bob", Enable: true, Up: 500, Down: 900},
+		},
+	}, 60, nil)
+
+	// alice has 1 active IP (30s ago) and 1 stale IP (1h ago).
+	// bob has 1 IP from clientIps (20s ago).
+	if err := store.UpsertClientIPs(now, map[string][]ClientIPEntry{
+		"alice": {
+			{IP: "203.0.113.10", Timestamp: now.Add(-30 * time.Second).Unix()},
+			{IP: "203.0.113.11", Timestamp: now.Add(-1 * time.Hour).Unix()},
+		},
+		"bob": {
+			{IP: "198.51.100.20", Timestamp: now.Add(-20 * time.Second).Unix()},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertClientIPs: %v", err)
+	}
+
+	// ParseAccessLogLine captures non-loopback source IP and ignores loopback.
+	tsLine := now.Add(-5 * time.Second).Format("2006/01/02 15:04:05.000000")
+	hitReal, ok := ParseAccessLogLine(tsLine+" from [2001:db8::99]:54321 accepted tcp:example.com:443 [in >> direct] email: bob", store.loc)
+	if !ok || hitReal.ClientIP != "2001:db8::99" {
+		t.Fatalf("expected ClientIP 2001:db8::99, got ok=%v hit=%+v", ok, hitReal)
+	}
+	hitLoop, ok := ParseAccessLogLine(tsLine+" from 127.0.0.1:12345 accepted tcp:example.com:443 [in >> direct] email: bob", store.loc)
+	if !ok || hitLoop.ClientIP != "" {
+		t.Fatalf("expected empty ClientIP for loopback, got ok=%v hit=%+v", ok, hitLoop)
+	}
+	if err := store.RecordDomainHits([]DomainHit{hitReal, hitLoop}); err != nil {
+		t.Fatalf("RecordDomainHits: %v", err)
+	}
+
+	ov, err := store.GetOverview(today, 14)
+	if err != nil {
+		t.Fatalf("GetOverview: %v", err)
+	}
+	if ov.ActiveIPs != 3 || len(ov.ActiveIPList) != 3 {
+		t.Fatalf("expected 3 node-wide active IPs, got count=%d list=%+v", ov.ActiveIPs, ov.ActiveIPList)
+	}
+	clientMap := make(map[string]ClientOverviewEntry)
+	for _, c := range ov.Clients {
+		clientMap[c.Email] = c
+	}
+	if clientMap["alice"].ActiveIPCount != 1 || clientMap["alice"].IPCount != 2 {
+		t.Fatalf("unexpected alice IP counts: %+v", clientMap["alice"])
+	}
+	if clientMap["bob"].ActiveIPCount != 2 {
+		t.Fatalf("unexpected bob active IP count: %+v", clientMap["bob"])
+	}
+
+	detailAlice, err := store.GetClientDetail("alice", 60)
+	if err != nil {
+		t.Fatalf("GetClientDetail alice: %v", err)
+	}
+	if detailAlice.ActiveIPCount != 1 || len(detailAlice.ActiveIPs) != 1 || detailAlice.ActiveIPs[0].IP != "203.0.113.10" {
+		t.Fatalf("unexpected alice detail active IPs: %+v", detailAlice)
+	}
+	if len(detailAlice.IPs) != 2 || !detailAlice.IPs[0].IsActive || detailAlice.IPs[1].IsActive {
+		t.Fatalf("expected only first IP active in alice history: %+v", detailAlice.IPs)
+	}
+
+	handler := NewServer(&Config{BucketSeconds: 60, Location: store.loc}, store).Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/clients/batch-summary?date="+today, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch-summary status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var batchBody struct {
+		ActiveUniqueIPs int                           `json:"activeUniqueIps"`
+		Clients         map[string]ClientBatchSummary `json:"clients"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchBody); err != nil {
+		t.Fatalf("decode batch-summary: %v", err)
+	}
+	if batchBody.ActiveUniqueIPs != 3 || batchBody.Clients["bob"].ActiveIPCount != 2 {
+		t.Fatalf("unexpected batch-summary active IPs: %+v", batchBody)
+	}
+
+	sp, err := store.GetClientSpeed("alice", today, 60, 60)
+	if err != nil {
+		t.Fatalf("GetClientSpeed: %v", err)
+	}
+	if sp.DayEnd-sp.DayStart != 86400 {
+		t.Fatalf("expected 24h DayStart/DayEnd bounds, got start=%d end=%d", sp.DayStart, sp.DayEnd)
+	}
+}

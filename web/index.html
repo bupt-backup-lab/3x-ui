@@ -581,11 +581,11 @@
       <div class="brand">
         <span class="brand-dot" id="liveDot"></span>
         <h1>3x-ui 流量与行为监控</h1>
-        <span class="sub-tag" id="verTag">日限额 &amp; 公告版</span>
+        <span class="sub-tag" id="verTag">v2.7.0 策略监控版</span>
       </div>
       <div class="toolbar">
         <select id="dateSelect" title="选择统计日期"></select>
-        <button id="policyBtn" class="primary" title="管理每日流量限额与订阅页分组公告">🛡 日限额与公告</button>
+        <button id="policyBtn" class="primary" title="管理每日流量限额、流量倍率与订阅页分组公告">🛡 策略 / 倍率 / 公告</button>
         <button id="refreshBtn" title="立即向监控服务拉取最新统计与状态（不会重扫历史日志，几乎零开销）">↻ 刷新</button>
         <button id="autoBtn" class="ghost" title="网页每15秒自动拉取一次前端展示数据（切到后台自动暂停，不会给服务器带来明显负担）">⏱ 自动: 开</button>
         <button id="themeBtn" class="ghost" title="切换亮色/暗色主题">🌙 主题</button>
@@ -665,6 +665,7 @@
           <button class="pill" data-qf="activeMultiIp">当前多 IP (≥2)</button>
           <button class="pill" data-qf="active">今日有流量</button>
           <button class="pill" data-qf="quota80">配额 ≥ 80%</button>
+          <button class="pill" data-qf="multiplier">⚖ 含倍率</button>
           <button class="pill" data-qf="pausedDaily">日限已暂停</button>
           <button class="pill" data-qf="disabled">已禁用</button>
         </div>
@@ -676,7 +677,7 @@
             <tr>
               <th>客户端</th>
               <th>今日流量 (↑ / ↓)</th>
-              <th>历史总流量 / 配额</th>
+              <th>本周期面板 / 实际流量</th>
               <th>到期时间</th>
               <th>IP (当前 / 历史)</th>
               <th>访问域名</th>
@@ -721,15 +722,16 @@
       <div class="drawer-head">
         <div>
           <div class="client-main">
-            <strong style="font-size:16px">🛡 日限额防滥用 &amp; 订阅页通知管理</strong>
+            <strong style="font-size:16px">🛡 流量策略（日限额 / 倍率）&amp; 订阅页通知管理</strong>
             <span class="badge accent" id="policyStatusBadge">加载中</span>
           </div>
-          <div class="client-sub">月度 100GB 重置由 3x-ui 原生控制；此处管理每日上限（次日 00:00 自动恢复）及订阅页分组通知</div>
+          <div class="client-sub">管理每日限额（次日 0 点恢复）、指定客户端/分组流量倍率（双账本隔离）及订阅页分组通知</div>
         </div>
         <button id="policyCloseBtn" class="sm">✕ 关闭</button>
       </div>
       <div class="tabs" id="policyTabs">
         <button class="tab active" data-ptab="quota">⏱ 每日流量限额</button>
+        <button class="tab" data-ptab="multiplier">⚖ 流量倍率</button>
         <button class="tab" data-ptab="notices">📢 订阅页通知公告</button>
       </div>
       <div class="drawer-body" id="policyBody"></div>
@@ -779,6 +781,7 @@
       policyTab: 'quota',
       policyPrefillClient: '',
       policyConfig: null,
+      multiplierConfig: null,
       noticesList: [],
       policyEditingNoticeId: 0,
       policyCopyingNoticeId: 0,
@@ -1032,6 +1035,8 @@
       // KPI Cards
       const todaySum = (d.todayUp || 0) + (d.todayDown || 0);
       const totalSum = (d.totalUp || 0) + (d.totalDown || 0);
+      const cycleInjSum = (d.cycleInjectedUp || 0) + (d.cycleInjectedDown || 0);
+      const totalInjSum = (d.totalInjectedUp || 0) + (d.totalInjectedDown || 0);
       const clients = Array.isArray(d.clients) ? d.clients : [];
       const activeIps = Number(d.activeIps || 0);
       const activeIpList = Array.isArray(d.activeIpList) ? d.activeIpList : [];
@@ -1042,9 +1047,12 @@
           <div class="card-sub"><span class="up">↑ ${fmtBytes(d.todayUp)}</span> · <span class="down">↓ ${fmtBytes(d.todayDown)}</span></div>
         </div>
         <div class="card">
-          <div class="card-label"><span>累计历史总流量</span><span>全期监控</span></div>
+          <div class="card-label"><span>累计历史总流量</span><span>${cycleInjSum > 0 || totalInjSum > 0 ? '真实监控账本' : '全期监控'}</span></div>
           <div class="card-val">${fmtBytes(totalSum)}</div>
-          <div class="card-sub"><span class="up">↑ ${fmtBytes(d.totalUp)}</span> · <span class="down">↓ ${fmtBytes(d.totalDown)}</span></div>
+          <div class="card-sub">
+            <span class="up">↑ ${fmtBytes(d.totalUp)}</span> · <span class="down">↓ ${fmtBytes(d.totalDown)}</span>
+            ${cycleInjSum > 0 ? ` · <span class="muted">本周期倍率已加 +${fmtBytes(cycleInjSum)}</span>` : ''}
+          </div>
         </div>
         <div class="card">
           <div class="card-label"><span>在线 / 活跃客户端</span><span>总计 ${clients.length}</span></div>
@@ -1226,9 +1234,10 @@
         if (state.quickFilter === 'active' && !c.online && ((c.todayUp || 0) + (c.todayDown || 0)) <= 0) return false;
         if (state.quickFilter === 'pausedDaily' && !c.pausedByDailyQuota) return false;
         if (state.quickFilter === 'disabled' && c.enabled) return false;
+        if (state.quickFilter === 'multiplier' && !((c.ruleMultiplier || 1) > 1 || (c.cycleInjectedUp || 0) + (c.cycleInjectedDown || 0) > 0)) return false;
         if (state.quickFilter === 'quota80') {
           if (!c.quotaTotal || c.quotaTotal <= 0) return false;
-          const pct = ((c.totalUp + c.totalDown) / c.quotaTotal) * 100;
+          const pct = (((c.currentUp || 0) + (c.currentDown || 0)) / c.quotaTotal) * 100;
           if (pct < 80) return false;
         }
         return true;
@@ -1249,16 +1258,47 @@
       });
     }
 
+    function fmtMult(v) {
+      const n = Number(v || 1);
+      if (n <= 1) return '1.0x';
+      return n.toFixed(2).replace(/\.?0+$/, '') + 'x';
+    }
+
     function quotaBlock(c) {
-      const total = (c.totalUp || 0) + (c.totalDown || 0);
-      if (!c.quotaTotal || c.quotaTotal <= 0) {
-        return `<div class="mono">${fmtBytes(total)}</div><div class="client-sub muted">不限配额</div>`;
+      const panelCur = (c.currentUp || 0) + (c.currentDown || 0);
+      const realCur = (c.cycleRealUp || 0) + (c.cycleRealDown || 0);
+      const injCur = (c.cycleInjectedUp || 0) + (c.cycleInjectedDown || 0);
+      const pendCur = (c.pendingMultiplierUp || 0) + (c.pendingMultiplierDown || 0);
+      const histTotal = (c.totalUp || 0) + (c.totalDown || 0);
+      const rate = Number(c.ruleMultiplier || 1);
+      const hasMult = rate > 1 || injCur > 0 || pendCur > 0;
+
+      const multBadge = rate > 1
+        ? (c.multiplierActive
+          ? `<span class="badge warn" style="font-size:10px;padding:1px 5px" title="本周期已生效倍率">${fmtMult(rate)}</span>`
+          : `<span class="badge muted" style="font-size:10px;padding:1px 5px" title="未达到倍率触发门槛，当前按 1.0x 计算">${fmtMult(rate)} 待门槛</span>`)
+        : '';
+
+      const subParts = [];
+      if (hasMult || realCur !== panelCur) {
+        subParts.push(`实际 ${fmtBytes(realCur)} (<span class="up">↑${fmtBytes(c.cycleRealUp)}</span> · <span class="down">↓${fmtBytes(c.cycleRealDown)}</span>)`);
       }
-      const pct = Math.min(100, Math.round((total / c.quotaTotal) * 100));
+      if (injCur > 0) subParts.push(`已加 +${fmtBytes(injCur)}`);
+      if (pendCur > 0) subParts.push(`待补 +${fmtBytes(pendCur)}`);
+      if (histTotal > realCur + 1024) subParts.push(`全期实际 ${fmtBytes(histTotal)}`);
+
+      if (!c.quotaTotal || c.quotaTotal <= 0) {
+        return `
+          <div class="mono">${fmtBytes(panelCur)} ${multBadge}</div>
+          <div class="client-sub muted">${subParts.length ? subParts.join(' · ') : '不限配额'}</div>
+        `;
+      }
+      const pct = Math.min(100, Math.round((panelCur / c.quotaTotal) * 100));
       const cls = pct >= 90 ? 'err' : pct >= 75 ? 'warn' : '';
       return `
-        <div class="mono">${fmtBytes(total)} <span class="muted">/ ${fmtBytes(c.quotaTotal)} (${pct}%)</span></div>
+        <div class="mono">${fmtBytes(panelCur)} <span class="muted">/ ${fmtBytes(c.quotaTotal)} (${pct}%)</span> ${multBadge}</div>
         <div class="quota-bar"><div class="quota-fill ${cls}" style="width:${pct}%"></div></div>
+        ${subParts.length ? `<div class="client-sub muted">${subParts.join(' · ')}</div>` : ''}
       `;
     }
 
@@ -1316,6 +1356,7 @@
             <td>
               <div style="display:flex;gap:5px;flex-wrap:nowrap">
                 <button class="sm" data-set-daily="${esc(c.email)}" title="单独调整该客户端每日流量限额">⚙ 日限</button>
+                <button class="sm" data-set-mult="${esc(c.email)}" title="单独设置该客户端流量倍率">⚖ 倍率</button>
                 <button class="sm" data-open="${esc(c.email)}">详情 →</button>
               </div>
             </td>
@@ -1340,12 +1381,13 @@
             ${c.comment ? `<div class="client-sub">${esc(c.comment)}</div>` : ''}
             <div class="m-card-grid">
               <div><span class="muted">今日:</span> <strong class="mono">${fmtBytes(today)}</strong>${lim > 0 ? ` <span class="muted mono">/ ${fmtBytes(lim)}</span>` : ''}</div>
-              <div><span class="muted">总计:</span> <span class="mono">${fmtBytes((c.totalUp || 0) + (c.totalDown || 0))}</span></div>
+              <div><span class="muted">面板/实际:</span> <span class="mono">${fmtBytes((c.currentUp || 0) + (c.currentDown || 0))} / ${fmtBytes((c.cycleRealUp || 0) + (c.cycleRealDown || 0))}</span></div>
               <div><span class="muted">到期:</span> ${fmtExpiry(c.expiryTime)}</div>
               <div><span class="muted">在线:</span> <span class="mono">${fmtTime(c.lastOnline)}</span></div>
             </div>
             <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px">
-              <button class="sm" data-set-daily="${esc(c.email)}">⚙ 设日限</button>
+              <button class="sm" data-set-daily="${esc(c.email)}">⚙ 日限</button>
+              <button class="sm" data-set-mult="${esc(c.email)}">⚖ 倍率</button>
               <button class="sm" data-open="${esc(c.email)}">详情 →</button>
             </div>
           </div>
@@ -1370,10 +1412,15 @@
           ? `<span class="badge err">日限已暂停</span>`
           : (detail.enabled === false ? `<span class="badge err">已禁用</span>` : `<span class="badge ok">${detail.online ? '在线' : '已启用'}</span>`);
         const tot = (detail.totalUp || 0) + (detail.totalDown || 0);
+        const panelCur = (detail.currentUp || 0) + (detail.currentDown || 0);
+        const realCur = (detail.cycleRealUp || 0) + (detail.cycleRealDown || 0);
         const activeCount = Number(detail.activeIpCount || (detail.activeIps || []).length || 0);
         const histCount = (detail.ips || []).length;
         const dailyLimitPart = detail.dailyLimitBytes > 0 ? ` · 日限 ${fmtBytes(detail.dailyLimitBytes)}` : '';
-        $('dSummary').textContent = `总计 ${fmtBytes(tot)} (↑ ${fmtBytes(detail.totalUp)} / ↓ ${fmtBytes(detail.totalDown)})${dailyLimitPart} · 当前在用 ${activeCount} IP · 历史 ${histCount} IP · 最近在线 ${fmtTime(detail.lastOnline)}${detail.comment ? ' · ' + detail.comment : ''}`;
+        const multPart = (detail.ruleMultiplier || 1) > 1
+          ? ` · 倍率 ${fmtMult(detail.ruleMultiplier)}${detail.multiplierActive ? '(生效)' : '(未达门槛)'}`
+          : '';
+        $('dSummary').textContent = `本周期面板 ${fmtBytes(panelCur)} / 实际 ${fmtBytes(realCur)} · 全期真实 ${fmtBytes(tot)} (↑ ${fmtBytes(detail.totalUp)} / ↓ ${fmtBytes(detail.totalDown)})${dailyLimitPart}${multPart} · 当前在用 ${activeCount} IP · 历史 ${histCount} IP · 最近在线 ${fmtTime(detail.lastOnline)}${detail.comment ? ' · ' + detail.comment : ''}`;
         const ipTabBtn = $('dTabIps');
         if (ipTabBtn) ipTabBtn.textContent = `连接 IP (${activeCount}/${histCount})`;
         await renderDrawerTab();
@@ -1400,8 +1447,45 @@
         const dates = daily.map(d => d.date);
         if (state.date && !dates.includes(state.date)) dates.unshift(state.date);
         const selDate = state.drawerSpeedDate || dates[0] || state.date;
+        const realCur = (detail.cycleRealUp || 0) + (detail.cycleRealDown || 0);
+        const panelCur = (detail.currentUp || 0) + (detail.currentDown || 0);
+        const injCur = (detail.cycleInjectedUp || 0) + (detail.cycleInjectedDown || 0);
+        const pendCur = (detail.pendingMultiplierUp || 0) + (detail.pendingMultiplierDown || 0);
+        const totReal = (detail.totalUp || 0) + (detail.totalDown || 0);
+        const totInj = (detail.totalInjectedUp || 0) + (detail.totalInjectedDown || 0);
+        const rate = Number(detail.ruleMultiplier || 1);
+        const rateText = rate > 1
+          ? (detail.multiplierActive ? `${fmtMult(rate)} 生效中` : `规则 ${fmtMult(rate)}（未达门槛 · 当前 1.0x）`)
+          : '1.0x 原生';
 
         body.innerHTML = `
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:12px">
+            <div class="policy-box" style="margin:0;padding:10px 12px">
+              <div class="muted" style="font-size:11.5px;margin-bottom:4px">本周期实际真实流量</div>
+              <div class="mono" style="font-size:17px;font-weight:700">${fmtBytes(realCur)}</div>
+              <div class="client-sub"><span class="up">↑ ${fmtBytes(detail.cycleRealUp)}</span> · <span class="down">↓ ${fmtBytes(detail.cycleRealDown)}</span></div>
+            </div>
+            <div class="policy-box" style="margin:0;padding:10px 12px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+                <span class="muted" style="font-size:11.5px">本周期面板（含倍率）</span>
+                <span class="badge ${rate > 1 && detail.multiplierActive ? 'warn' : 'muted'}" style="font-size:10.5px">${esc(rateText)}</span>
+              </div>
+              <div class="mono" style="font-size:17px;font-weight:700">${fmtBytes(panelCur)}${detail.quotaTotal > 0 ? ` <span class="muted" style="font-size:12px">/ ${fmtBytes(detail.quotaTotal)}</span>` : ''}</div>
+              <div class="client-sub">
+                <span class="up">↑ ${fmtBytes(detail.currentUp)}</span> · <span class="down">↓ ${fmtBytes(detail.currentDown)}</span>
+                ${injCur > 0 ? ` · 倍率已加 +${fmtBytes(injCur)} (↑+${fmtBytes(detail.cycleInjectedUp)} / ↓+${fmtBytes(detail.cycleInjectedDown)})` : ''}
+                ${pendCur > 0 ? ` · 待写 +${fmtBytes(pendCur)}` : ''}
+              </div>
+            </div>
+            <div class="policy-box" style="margin:0;padding:10px 12px">
+              <div class="muted" style="font-size:11.5px;margin-bottom:4px">全期历史实际累计</div>
+              <div class="mono" style="font-size:17px;font-weight:700">${fmtBytes(totReal)}</div>
+              <div class="client-sub">
+                <span class="up">↑ ${fmtBytes(detail.totalUp)}</span> · <span class="down">↓ ${fmtBytes(detail.totalDown)}</span>
+                ${totInj > 0 ? ` · 历史倍率加扣 +${fmtBytes(totInj)}` : ''}
+              </div>
+            </div>
+          </div>
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <strong style="font-size:13.5px">速率曲线</strong>
@@ -2091,16 +2175,21 @@
       const toGB = (b) => ((Number(b || 0)) / (1024 ** 3)).toFixed(2);
       const toMB = (b) => ((Number(b || 0)) / (1024 ** 2)).toFixed(2);
       exportCSV(`xui-monitor-${state.date || 'overview'}.csv`,
-        ['客户端', '分组', '备注', '状态', '在线', '今日合计(MB)', '累计总计(GB)', '当前周期(GB)', '配额(GB)', '配额使用率', '当前在用IP数', '历史IP数', '域名数', '最近在线', '今日上传(B)', '今日下载(B)', '累计上传(B)', '累计下载(B)'],
+        ['客户端', '分组', '备注', '状态', '在线', '今日实际合计(MB)', '全期实际总计(GB)', '本周期面板(GB)', '本周期实际(GB)', '本周期倍率加扣(GB)', '规则倍率', '生效中', '配额(GB)', '配额使用率', '当前在用IP数', '历史IP数', '域名数', '最近在线', '今日上传(B)', '今日下载(B)', '本周期实际上传(B)', '本周期实际下载(B)', '本周期面板上传(B)', '本周期面板下载(B)', '全期实际上传(B)', '全期实际下载(B)'],
         list.map(c => {
           const todaySum = (c.todayUp || 0) + (c.todayDown || 0);
           const totalSum = (c.totalUp || 0) + (c.totalDown || 0);
           const curSum = (c.currentUp || 0) + (c.currentDown || 0);
+          const realSum = (c.cycleRealUp || 0) + (c.cycleRealDown || 0);
+          const injSum = (c.cycleInjectedUp || 0) + (c.cycleInjectedDown || 0);
           const pct = c.quotaTotal > 0 ? ((curSum / c.quotaTotal) * 100).toFixed(1) + '%' : '不限';
           return [
             c.email, c.group || '', c.comment || '', c.enabled === false ? '禁用' : '启用', c.online ? '在线' : '离线',
-            toMB(todaySum), toGB(totalSum), toGB(curSum), c.quotaTotal > 0 ? toGB(c.quotaTotal) : '不限', pct,
-            c.activeIpCount || 0, c.ipCount, c.domainCount, fmtTime(c.lastOnline), c.todayUp, c.todayDown, c.totalUp, c.totalDown
+            toMB(todaySum), toGB(totalSum), toGB(curSum), toGB(realSum), toGB(injSum),
+            fmtMult(c.ruleMultiplier || 1), c.multiplierActive ? '是' : '否',
+            c.quotaTotal > 0 ? toGB(c.quotaTotal) : '不限', pct,
+            c.activeIpCount || 0, c.ipCount, c.domainCount, fmtTime(c.lastOnline),
+            c.todayUp, c.todayDown, c.cycleRealUp, c.cycleRealDown, c.currentUp, c.currentDown, c.totalUp, c.totalDown
           ];
         }));
     };
@@ -2178,6 +2267,13 @@
         if (em) openPolicyDrawer('quota', em);
         return;
       }
+      const setMultBtn = e.target.closest('[data-set-mult]');
+      if (setMultBtn) {
+        e.stopPropagation();
+        const em = setMultBtn.dataset.setMult;
+        if (em) openPolicyDrawer('multiplier', em);
+        return;
+      }
       const rowEl = e.target.closest('[data-email], [data-open]');
       if (rowEl && !e.target.closest('.drawer')) {
         const email = rowEl.dataset.open || rowEl.dataset.email;
@@ -2206,11 +2302,13 @@
       updatePolicyTabsUI();
       $('policyBody').innerHTML = '<div class="muted" style="padding:20px">正在加载配置...</div>';
       try {
-        const [qCfg, nRes] = await Promise.all([
+        const [qCfg, mCfg, nRes] = await Promise.all([
           apiFetch('./api/quota/config'),
+          apiFetch('./api/multiplier/config'),
           apiFetch('./api/notices'),
         ]);
         state.policyConfig = qCfg;
+        state.multiplierConfig = mCfg;
         state.noticesList = Array.isArray(nRes?.notices) ? nRes.notices : [];
         updatePolicyStatusBadge();
         renderPolicyTab();
@@ -2223,8 +2321,24 @@
 
     function updatePolicyStatusBadge() {
       const c = state.policyConfig;
+      const m = state.multiplierConfig;
       const b = $('policyStatusBadge');
-      if (!c || !b) return;
+      if (!b) return;
+      if (state.policyTab === 'multiplier' && m) {
+        if (!m.masterEnabled) {
+          b.className = 'badge err';
+          b.textContent = '环境变量已关闭';
+        } else if (!m.enabled) {
+          b.className = 'badge warn';
+          b.textContent = '倍率已关闭';
+        } else {
+          const ruleCnt = (m.groupRules || []).length + (m.clientRules || []).length + (m.defaultMultiplier > 1 ? 1 : 0);
+          b.className = 'badge ok';
+          b.textContent = `倍率运行中 · ${ruleCnt} 条规则`;
+        }
+        return;
+      }
+      if (!c) return;
       if (!c.masterEnabled) {
         b.className = 'badge err';
         b.textContent = '环境变量已关闭';
@@ -2786,6 +2900,313 @@
               body: JSON.stringify({ scopeType, scopeKey }),
             });
             await applyQuotaResp(res);
+          };
+        });
+        return;
+      }
+
+      if (state.policyTab === 'multiplier') {
+        const cfg = state.multiplierConfig || {
+          masterEnabled: true,
+          enabled: false,
+          defaultMultiplier: 1.0,
+          defaultMinCycleBytes: 0,
+          defaultMinDailyBytes: 0,
+          flushStepBytes: 25 * 1024 * 1024,
+          idleFlushSeconds: 30,
+          groupRules: [],
+          clientRules: [],
+          pendingStates: [],
+        };
+        const groupRules = Array.isArray(cfg.groupRules) ? cfg.groupRules : [];
+        const clientRules = Array.isArray(cfg.clientRules) ? cfg.clientRules : [];
+        const states = Array.isArray(cfg.pendingStates) ? cfg.pendingStates : [];
+        const stepMB = Math.max(1, Math.round(Number(cfg.flushStepBytes || 25 * 1024 * 1024) / (1024 * 1024)));
+        const formatThreshText = (r) => {
+          const parts = [];
+          if (r.minCycleBytes > 0) parts.push(`本周期 ≥ ${fmtBytes(r.minCycleBytes)}`);
+          if (r.minDailyBytes > 0) parts.push(`单日 ≥ ${fmtBytes(r.minDailyBytes)}`);
+          return parts.length ? parts.join(' 或 ') + ' 后生效' : '立即生效 (无门槛)';
+        };
+
+        body.innerHTML = `
+          ${!cfg.masterEnabled ? '<div class="badge err" style="margin-bottom:10px">当前启动参数 TRAFFIC_MULTIPLIER_ENABLED=false，流量倍率回写已强制关闭</div>' : ''}
+          <div class="policy-box">
+            <h4>
+              <span>1. 倍率总开关与平滑回写参数</span>
+              <button class="sm" id="mFlushBtn">↻ 立即同步待写入</button>
+            </h4>
+            <div class="policy-row">
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                <input type="checkbox" id="mEnabled" ${cfg.enabled ? 'checked' : ''} style="width:auto">
+                <span>启用动态流量倍率（双账本隔离，仅对后续新增上下行增量平滑回写至 3x-ui）</span>
+              </label>
+            </div>
+            <div class="policy-row" style="margin-top:8px">
+              <span class="muted" style="font-size:12px">全局默认倍率:</span>
+              <input id="mDefaultRate" type="number" min="1" max="5" step="0.05" value="${esc(Number(cfg.defaultMultiplier || 1).toFixed(2).replace(/\.?0+$/, ''))}" style="width:82px">
+              <span class="muted" style="font-size:12px">默认周期门槛(GB):</span>
+              <input id="mDefaultCycleGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultMinCycleBytes))}" style="width:82px">
+              <span class="muted" style="font-size:12px">默认单日门槛(GB):</span>
+              <input id="mDefaultDailyGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultMinDailyBytes))}" style="width:82px">
+            </div>
+            <div class="policy-row" style="margin-top:8px">
+              <span class="muted" style="font-size:12px">回写步长(MB):</span>
+              <input id="mFlushStepMB" type="number" min="1" step="1" value="${esc(stepMB)}" style="width:82px">
+              <span class="muted" style="font-size:12px">空闲收尾(秒):</span>
+              <input id="mIdleSec" type="number" min="0" step="1" value="${esc(cfg.idleFlushSeconds ?? 30)}" style="width:82px">
+              <button class="sm primary" id="mSaveSettingsBtn">保存全局设置</button>
+            </div>
+            <div class="client-sub" style="margin-top:6px">
+              优先级：<b>单客户端规则</b>（可设 <code>1.0</code> 豁免） &gt; <b>分组规则</b> &gt; <b>全局默认</b>。监控统计「当日/全期总流量」始终保留 100% 真实 Xray 流量，绝不会被倍率污染。
+            </div>
+          </div>
+
+          <div class="policy-box">
+            <h4><span>2. 按分组批量设置倍率（支持点击多选分组）</span></h4>
+            <div class="policy-row" style="align-items:stretch">
+              <div id="mGroupSelectMount" style="flex:1;min-width:210px"></div>
+            </div>
+            <div class="policy-row" style="margin-top:8px">
+              <span class="muted" style="font-size:12px">倍率(1.0~5.0):</span>
+              <input id="mGroupRate" type="number" min="1" max="5" step="0.05" value="1.2" style="width:85px">
+              <span class="muted" style="font-size:12px">周期门槛(GB, 0=立即):</span>
+              <input id="mGroupCycleGB" type="number" min="0" step="any" value="40" style="width:88px">
+              <span class="muted" style="font-size:12px">单日门槛(GB, 0=不限):</span>
+              <input id="mGroupDailyGB" type="number" min="0" step="any" value="0" style="width:88px">
+              <button class="sm primary" id="mSaveGroupBtn">保存分组规则</button>
+            </div>
+            <div class="client-sub" style="margin-top:4px">两个门槛都填 <code>0</code> 表示立即生效；若同时填了周期与单日门槛，达到<b>任一门槛</b>即只对后续新增流量生效（绝不追溯旧流量）。</div>
+            <div class="policy-list">
+              ${groupRules.length ? groupRules.map(r => `
+                <div class="policy-item">
+                  <div>
+                    <span class="badge accent">${esc(r.scopeKey)}</span>
+                    <span class="mono" style="margin-left:6px"><b>${fmtMult(r.multiplier)}</b></span>
+                    <span class="muted" style="margin-left:6px;font-size:12px">${esc(formatThreshText(r))}</span>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button class="sm" data-edit-mrule="group" data-mkey="${esc(r.scopeKey)}" data-mrate="${esc(r.multiplier)}" data-mcyc="${esc(toGBInput(r.minCycleBytes))}" data-mday="${esc(toGBInput(r.minDailyBytes))}">编辑</button>
+                    <button class="sm" data-del-mrule="group" data-mkey="${esc(r.scopeKey)}">删除</button>
+                  </div>
+                </div>
+              `).join('') : '<div class="muted" style="font-size:12px">暂无分组倍率规则</div>'}
+            </div>
+          </div>
+
+          <div class="policy-box">
+            <h4><span>3. 单个 / 批量客户端独立覆盖（优先级高于分组）</span></h4>
+            <div class="policy-row" style="align-items:stretch">
+              <div id="mClientSelectMount" style="flex:1;min-width:220px"></div>
+            </div>
+            <div class="policy-row" style="margin-top:8px">
+              <span class="muted" style="font-size:12px">倍率(1.0~5.0):</span>
+              <input id="mClientRate" type="number" min="1" max="5" step="0.05" value="1.3" style="width:85px">
+              <span class="muted" style="font-size:12px">周期门槛(GB, 0=立即):</span>
+              <input id="mClientCycleGB" type="number" min="0" step="any" value="0" style="width:88px">
+              <span class="muted" style="font-size:12px">单日门槛(GB, 0=不限):</span>
+              <input id="mClientDailyGB" type="number" min="0" step="any" value="0" style="width:88px">
+              <button class="sm primary" id="mSaveClientBtn">保存客户端规则</button>
+            </div>
+            <div class="client-sub" style="margin-top:4px">填入 <code>1.0</code> 表示明确豁免该客户端（覆盖所在分组规则）；点「恢复继承」则删除独立规则。</div>
+            <div class="policy-list">
+              ${clientRules.length ? clientRules.map(r => `
+                <div class="policy-item">
+                  <div>
+                    <strong>${esc(r.scopeKey)}</strong>
+                    <span class="mono" style="margin-left:6px"><b>${fmtMult(r.multiplier)}</b></span>
+                    <span class="muted" style="margin-left:6px;font-size:12px">${esc(formatThreshText(r))}</span>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button class="sm" data-edit-mrule="client" data-mkey="${esc(r.scopeKey)}" data-mrate="${esc(r.multiplier)}" data-mcyc="${esc(toGBInput(r.minCycleBytes))}" data-mday="${esc(toGBInput(r.minDailyBytes))}">编辑</button>
+                    <button class="sm" data-del-mrule="client" data-mkey="${esc(r.scopeKey)}">恢复继承</button>
+                  </div>
+                </div>
+              `).join('') : '<div class="muted" style="font-size:12px">暂无单客户端覆盖规则</div>'}
+            </div>
+          </div>
+
+          <div class="policy-box">
+            <h4>
+              <span>4. 本周期倍率账本 &amp; 待写入队列 (${states.length})</span>
+              ${states.some(s => (s.pendingUp || 0) + (s.pendingDown || 0) > 0) ? '<button class="sm" id="mClearAllPendingBtn">清空全部待补队列</button>' : ''}
+            </h4>
+            <div class="policy-list">
+              ${states.length ? states.map(s => {
+                const pend = (s.pendingUp || 0) + (s.pendingDown || 0);
+                const inj = (s.cycleInjectedUp || 0) + (s.cycleInjectedDown || 0);
+                const real = (s.cycleRealUp || 0) + (s.cycleRealDown || 0);
+                return `
+                  <div class="policy-item">
+                    <div>
+                      <strong>${esc(s.email)}</strong>
+                      <span class="muted mono" style="margin-left:6px;font-size:12px">
+                        实际 ${fmtBytes(real)} (<span class="up">↑${fmtBytes(s.cycleRealUp)}</span>·<span class="down">↓${fmtBytes(s.cycleRealDown)}</span>)
+                        · 已注入 +${fmtBytes(inj)} (<span class="up">↑+${fmtBytes(s.cycleInjectedUp)}</span>·<span class="down">↓+${fmtBytes(s.cycleInjectedDown)}</span>)
+                        ${pend > 0 ? ` · <span class="badge warn" style="font-size:10.5px">待补 +${fmtBytes(pend)}</span>` : ''}
+                      </span>
+                    </div>
+                    ${pend > 0 ? `<button class="sm" data-clear-pending="${esc(s.email)}">清空待补</button>` : ''}
+                  </div>
+                `;
+              }).join('') : '<div class="muted" style="font-size:12px">暂无已记录的倍率账本或待写入队列</div>'}
+            </div>
+          </div>
+        `;
+
+        const applyMultResp = async (res, msg = '倍率配置已保存') => {
+          if (res?.config) state.multiplierConfig = res.config;
+          updatePolicyStatusBadge();
+          renderPolicyTab();
+          showToast(msg);
+          await loadOverview();
+        };
+
+        const parseRate = (raw) => {
+          const n = Number(String(raw ?? '').trim());
+          if (!Number.isFinite(n) || n < 1 || n > 5) return null;
+          return Math.round(n * 1000) / 1000;
+        };
+
+        $('mSaveSettingsBtn').onclick = async () => {
+          const rate = parseRate($('mDefaultRate').value);
+          const cycB = parseGBToBytes($('mDefaultCycleGB').value);
+          const dayB = parseGBToBytes($('mDefaultDailyGB').value);
+          const stepMBVal = Number(String($('mFlushStepMB').value ?? '').trim());
+          const idleVal = Number(String($('mIdleSec').value ?? '').trim());
+          if (rate === null) return showToast('倍率必须在 1.0 ~ 5.0 之间');
+          if (cycB === null || dayB === null) return showToast('门槛 GB 必须是非负数字');
+          if (!Number.isFinite(stepMBVal) || stepMBVal < 1) return showToast('回写步长至少为 1 MB');
+          if (!Number.isFinite(idleVal) || idleVal < 0) return showToast('空闲收尾秒数不能为负');
+          const nextEn = $('mEnabled').checked;
+          if (cfg.enabled && !nextEn) {
+            if (!window.confirm('确定要关闭流量倍率回写吗？关闭后不会再向 3x-ui 注入倍率流量。')) return;
+          }
+          const res = await apiFetch('./api/multiplier/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              enabled: nextEn,
+              defaultMultiplier: rate,
+              defaultMinCycleBytes: cycB,
+              defaultMinDailyBytes: dayB,
+              flushStepBytes: Math.round(stepMBVal * 1024 * 1024),
+              idleFlushSeconds: Math.round(idleVal),
+            }),
+          });
+          await applyMultResp(res, '全局倍率设置已保存');
+        };
+
+        $('mFlushBtn').onclick = async () => {
+          try {
+            const res = await apiFetch('./api/multiplier/flush', { method: 'POST' });
+            const flushed = (res?.flush?.flushed || []).length;
+            const errs = (res?.flush?.errors || []).length;
+            await applyMultResp(res, `同步完成：成功写入 ${flushed} 人${errs ? `，失败 ${errs} 人` : ''}`);
+          } catch (err) {
+            showToast('同步失败: ' + err.message);
+          }
+        };
+
+        const mGroupPicker = createTagSelect($('mGroupSelectMount'), {
+          options: buildGroupOptions(groupRules.map(r => r.scopeKey)),
+          placeholder: '点击下拉多选分组（也可输入分组名回车）...',
+        });
+        const mClientPicker = createTagSelect($('mClientSelectMount'), {
+          options: clientOptions,
+          selected: state.policyPrefillClient ? [state.policyPrefillClient] : [],
+          placeholder: '点击下拉多选客户端（支持搜索或回车添加）...',
+        });
+
+        $('mSaveGroupBtn').onclick = async () => {
+          const keys = mGroupPicker.getValues();
+          const rate = parseRate($('mGroupRate').value);
+          const cycB = parseGBToBytes($('mGroupCycleGB').value);
+          const dayB = parseGBToBytes($('mGroupDailyGB').value);
+          if (!keys.length) return showToast('请选择或输入至少一个分组名');
+          if (rate === null) return showToast('倍率必须在 1.0 ~ 5.0 之间');
+          if (cycB === null || dayB === null) return showToast('门槛 GB 必须是非负数字');
+          const res = await apiFetch('./api/multiplier/rule', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scopeType: 'group', scopeKeys: keys, multiplier: rate, minCycleBytes: cycB, minDailyBytes: dayB }),
+          });
+          await applyMultResp(res, '分组倍率规则已保存');
+        };
+
+        $('mSaveClientBtn').onclick = async () => {
+          const keys = mClientPicker.getValues();
+          const rate = parseRate($('mClientRate').value);
+          const cycB = parseGBToBytes($('mClientCycleGB').value);
+          const dayB = parseGBToBytes($('mClientDailyGB').value);
+          if (!keys.length) return showToast('请选择或输入至少一个客户端邮箱');
+          if (rate === null) return showToast('倍率必须在 1.0 ~ 5.0 之间');
+          if (cycB === null || dayB === null) return showToast('门槛 GB 必须是非负数字');
+          const res = await apiFetch('./api/multiplier/rule', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scopeType: 'client', scopeKeys: keys, multiplier: rate, minCycleBytes: cycB, minDailyBytes: dayB }),
+          });
+          state.policyPrefillClient = '';
+          await applyMultResp(res, '客户端倍率规则已保存');
+        };
+
+        body.querySelectorAll('[data-edit-mrule]').forEach(btn => {
+          btn.onclick = () => {
+            if (btn.dataset.editMrule === 'group') {
+              mGroupPicker.setValues([btn.dataset.mkey]);
+              $('mGroupRate').value = btn.dataset.mrate;
+              $('mGroupCycleGB').value = btn.dataset.mcyc;
+              $('mGroupDailyGB').value = btn.dataset.mday;
+              $('mGroupRate').focus();
+            } else {
+              mClientPicker.setValues([btn.dataset.mkey]);
+              $('mClientRate').value = btn.dataset.mrate;
+              $('mClientCycleGB').value = btn.dataset.mcyc;
+              $('mClientDailyGB').value = btn.dataset.mday;
+              $('mClientRate').focus();
+            }
+          };
+        });
+
+        body.querySelectorAll('[data-del-mrule]').forEach(btn => {
+          btn.onclick = async () => {
+            const scopeType = btn.dataset.delMrule;
+            const scopeKey = btn.dataset.mkey || '';
+            const label = `${scopeType === 'group' ? '分组' : '客户端'}「${scopeKey}」`;
+            if (!window.confirm(`确定要删除 ${label} 的倍率规则吗？`)) return;
+            const res = await apiFetch('./api/multiplier/rule/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ scopeType, scopeKey }),
+            });
+            await applyMultResp(res, '倍率规则已删除');
+          };
+        });
+
+        const clearAllBtn = $('mClearAllPendingBtn');
+        if (clearAllBtn) {
+          clearAllBtn.onclick = async () => {
+            if (!window.confirm('确定清空全部客户端尚待写入 3x-ui 的倍率队列吗？（已注入面板的历史数据不受影响）')) return;
+            const res = await apiFetch('./api/multiplier/clear-pending', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: '*' }),
+            });
+            await applyMultResp(res, '已清空全部待写入队列');
+          };
+        }
+
+        body.querySelectorAll('[data-clear-pending]').forEach(btn => {
+          btn.onclick = async () => {
+            const em = btn.dataset.clearPending;
+            if (!window.confirm(`确定清空「${em}」的待写入倍率队列吗？`)) return;
+            const res = await apiFetch('./api/multiplier/clear-pending', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: em }),
+            });
+            await applyMultResp(res, `已清空 ${em} 待写入队列`);
           };
         });
         return;
@@ -3405,6 +3826,7 @@ sub_filter_once on;`;
       btn.onclick = () => {
         state.policyTab = btn.dataset.ptab;
         updatePolicyTabsUI();
+        updatePolicyStatusBadge();
         renderPolicyTab();
       };
     });

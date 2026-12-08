@@ -30,9 +30,10 @@ type Config struct {
 	BucketSeconds       int
 	SpeedRetentionDays  int
 	DomainRetentionDays int
-	DailyQuotaEnabled   bool
-	DefaultDailyQuotaB  int64 // -1 if env not specified
-	Location            *time.Location
+	DailyQuotaEnabled        bool
+	DefaultDailyQuotaB       int64 // -1 if env not specified
+	TrafficMultiplierEnabled bool
+	Location                 *time.Location
 }
 
 func loadConfig() (*Config, error) {
@@ -61,8 +62,9 @@ func loadConfig() (*Config, error) {
 		BucketSeconds:       envInt("SPEED_BUCKET_SECONDS", 60),
 		SpeedRetentionDays:  envInt("SPEED_RETENTION_DAYS", 0),
 		DomainRetentionDays: envInt("DOMAIN_RETENTION_DAYS", 0),
-		DailyQuotaEnabled:   envBool("DAILY_QUOTA_ENABLED", true),
-		DefaultDailyQuotaB:  defaultDailyB,
+		DailyQuotaEnabled:        envBool("DAILY_QUOTA_ENABLED", true),
+		DefaultDailyQuotaB:       defaultDailyB,
+		TrafficMultiplierEnabled: envBool("TRAFFIC_MULTIPLIER_ENABLED", true),
 	}
 
 	flag.BoolVar(&cfg.ShowVersion, "version", false, "Print version and exit")
@@ -83,6 +85,7 @@ func loadConfig() (*Config, error) {
 	flag.IntVar(&cfg.SpeedRetentionDays, "speed-retention-days", cfg.SpeedRetentionDays, "Days to retain speed buckets (0 keeps forever)")
 	flag.IntVar(&cfg.DomainRetentionDays, "domain-retention-days", cfg.DomainRetentionDays, "Days to retain domain history (0 keeps forever)")
 	flag.BoolVar(&cfg.DailyQuotaEnabled, "daily-quota", cfg.DailyQuotaEnabled, "Enable daily quota auto-disable and midnight re-enable")
+	flag.BoolVar(&cfg.TrafficMultiplierEnabled, "traffic-multiplier", cfg.TrafficMultiplierEnabled, "Enable dynamic traffic multiplier writeback")
 	flag.Parse()
 
 	if cfg.ShowVersion {

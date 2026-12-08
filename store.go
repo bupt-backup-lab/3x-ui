@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -53,16 +54,17 @@ type Store struct {
 	db  *sql.DB
 	loc *time.Location
 
-	mu            sync.RWMutex
-	onlineSet     map[string]bool
-	lastTrafficAt map[string]int64
-	recentIPs     map[string]map[string]int64
-	logIPs        map[string]map[string]int64
-	clientCache   map[string]cachedClientState
-	ipLastSeen    map[string]int64
-	counts        cachedCounts
-	serverStatus  *ServerStatus
-	lastPollAt    time.Time
+	mu                      sync.RWMutex
+	onlineSet               map[string]bool
+	lastTrafficAt           map[string]int64
+	recentIPs               map[string]map[string]int64
+	logIPs                  map[string]map[string]int64
+	clientCache             map[string]cachedClientState
+	ipLastSeen              map[string]int64
+	counts                  cachedCounts
+	serverStatus            *ServerStatus
+	lastPollAt              time.Time
+	multiplierMasterEnabled bool
 }
 
 type ActiveNodeIPEntry struct {
@@ -73,69 +75,93 @@ type ActiveNodeIPEntry struct {
 
 // OverviewResponse is returned by GET /api/overview.
 type OverviewResponse struct {
-	Date                   string                `json:"date"`
-	ServerNow              int64                 `json:"serverNow"`
-	TodayUp                int64                 `json:"todayUp"`
-	TodayDown              int64                 `json:"todayDown"`
-	TotalUp                int64                 `json:"totalUp"`
-	TotalDown              int64                 `json:"totalDown"`
-	ActiveClients          int                   `json:"activeClients"`
-	OnlineClients          int                   `json:"onlineClients"`
-	ActiveIPs              int                   `json:"activeIps"`
-	ActiveWindowSeconds    int64                 `json:"activeWindowSeconds"`
-	ActiveIPList           []ActiveNodeIPEntry   `json:"activeIpList,omitempty"`
-	UniqueIPs              int                   `json:"uniqueIps"`
-	UniqueDomains          int                   `json:"uniqueDomains"`
-	DailyQuotaEnabled      bool                  `json:"dailyQuotaEnabled"`
-	DefaultDailyQuotaBytes int64                 `json:"defaultDailyQuotaBytes"`
-	DailyQuotaPausedCount  int                   `json:"dailyQuotaPausedCount"`
-	AvailableDates         []string              `json:"availableDates"`
-	AvailableGroups        []string              `json:"availableGroups"`
-	DailySeries            []DailyTrafficRow     `json:"dailySeries"`
-	ServerStatus           *ServerStatus         `json:"serverStatus,omitempty"`
-	Clients                []ClientOverviewEntry `json:"clients"`
+	Date                     string                `json:"date"`
+	ServerNow                int64                 `json:"serverNow"`
+	TodayUp                  int64                 `json:"todayUp"`
+	TodayDown                int64                 `json:"todayDown"`
+	TotalUp                  int64                 `json:"totalUp"`
+	TotalDown                int64                 `json:"totalDown"`
+	CycleInjectedUp          int64                 `json:"cycleInjectedUp"`
+	CycleInjectedDown        int64                 `json:"cycleInjectedDown"`
+	TotalInjectedUp          int64                 `json:"totalInjectedUp"`
+	TotalInjectedDown        int64                 `json:"totalInjectedDown"`
+	ActiveClients            int                   `json:"activeClients"`
+	OnlineClients            int                   `json:"onlineClients"`
+	ActiveIPs                int                   `json:"activeIps"`
+	ActiveWindowSeconds      int64                 `json:"activeWindowSeconds"`
+	ActiveIPList             []ActiveNodeIPEntry   `json:"activeIpList,omitempty"`
+	UniqueIPs                int                   `json:"uniqueIps"`
+	UniqueDomains            int                   `json:"uniqueDomains"`
+	DailyQuotaEnabled        bool                  `json:"dailyQuotaEnabled"`
+	DefaultDailyQuotaBytes   int64                 `json:"defaultDailyQuotaBytes"`
+	DailyQuotaPausedCount    int                   `json:"dailyQuotaPausedCount"`
+	TrafficMultiplierEnabled bool                  `json:"trafficMultiplierEnabled"`
+	AvailableDates           []string              `json:"availableDates"`
+	AvailableGroups          []string              `json:"availableGroups"`
+	DailySeries              []DailyTrafficRow     `json:"dailySeries"`
+	ServerStatus             *ServerStatus         `json:"serverStatus,omitempty"`
+	Clients                  []ClientOverviewEntry `json:"clients"`
 }
 
 type ClientOverviewEntry struct {
-	Email              string `json:"email"`
-	SubID              string `json:"subId,omitempty"`
-	Group              string `json:"group"`
-	Comment            string `json:"comment"`
-	Enabled            bool   `json:"enabled"`
-	Online             bool   `json:"online"`
-	CurrentUp          int64  `json:"currentUp"`
-	CurrentDown        int64  `json:"currentDown"`
-	QuotaTotal         int64  `json:"quotaTotal"`
-	ExpiryTime         int64  `json:"expiryTime"`
-	TodayUp            int64  `json:"todayUp"`
-	TodayDown          int64  `json:"todayDown"`
-	TotalUp            int64  `json:"totalUp"`
-	TotalDown          int64  `json:"totalDown"`
-	DailyLimitBytes    int64  `json:"dailyLimitBytes"`
-	DailyLimitSource   string `json:"dailyLimitSource,omitempty"`
-	PausedByDailyQuota bool   `json:"pausedByDailyQuota,omitempty"`
-	PausedDate         string `json:"pausedDate,omitempty"`
-	ActiveIPCount      int    `json:"activeIpCount"`
-	IPCount            int    `json:"ipCount"`
-	DomainCount        int    `json:"domainCount"`
-	LastOnline         int64  `json:"lastOnline"`
+	Email                   string  `json:"email"`
+	SubID                   string  `json:"subId,omitempty"`
+	Group                   string  `json:"group"`
+	Comment                 string  `json:"comment"`
+	Enabled                 bool    `json:"enabled"`
+	Online                  bool    `json:"online"`
+	CurrentUp               int64   `json:"currentUp"`
+	CurrentDown             int64   `json:"currentDown"`
+	CycleRealUp             int64   `json:"cycleRealUp"`
+	CycleRealDown           int64   `json:"cycleRealDown"`
+	CycleInjectedUp         int64   `json:"cycleInjectedUp"`
+	CycleInjectedDown       int64   `json:"cycleInjectedDown"`
+	PendingMultiplierUp     int64   `json:"pendingMultiplierUp"`
+	PendingMultiplierDown   int64   `json:"pendingMultiplierDown"`
+	TotalInjectedUp         int64   `json:"totalInjectedUp"`
+	TotalInjectedDown       int64   `json:"totalInjectedDown"`
+	RuleMultiplier          float64 `json:"ruleMultiplier"`
+	MultiplierSource        string  `json:"multiplierSource,omitempty"`
+	MultiplierMinCycleBytes int64   `json:"multiplierMinCycleBytes,omitempty"`
+	MultiplierMinDailyBytes int64   `json:"multiplierMinDailyBytes,omitempty"`
+	MultiplierActive        bool    `json:"multiplierActive,omitempty"`
+	QuotaTotal              int64   `json:"quotaTotal"`
+	ExpiryTime              int64   `json:"expiryTime"`
+	TodayUp                 int64   `json:"todayUp"`
+	TodayDown               int64   `json:"todayDown"`
+	TotalUp                 int64   `json:"totalUp"`
+	TotalDown               int64   `json:"totalDown"`
+	DailyLimitBytes         int64   `json:"dailyLimitBytes"`
+	DailyLimitSource        string  `json:"dailyLimitSource,omitempty"`
+	PausedByDailyQuota      bool    `json:"pausedByDailyQuota,omitempty"`
+	PausedDate              string  `json:"pausedDate,omitempty"`
+	ActiveIPCount           int     `json:"activeIpCount"`
+	IPCount                 int     `json:"ipCount"`
+	DomainCount             int     `json:"domainCount"`
+	LastOnline              int64   `json:"lastOnline"`
 }
 
 // ClientBatchSummary is returned by GET /api/clients/batch-summary for Violentmonkey.
 type ClientBatchSummary struct {
-	Email              string `json:"email"`
-	Online             bool   `json:"online"`
-	TodayUp            int64  `json:"todayUp"`
-	TodayDown          int64  `json:"todayDown"`
-	TotalUp            int64  `json:"totalUp"`
-	TotalDown          int64  `json:"totalDown"`
-	DailyLimitBytes    int64  `json:"dailyLimitBytes"`
-	DailyLimitSource   string `json:"dailyLimitSource,omitempty"`
-	PausedByDailyQuota bool   `json:"pausedByDailyQuota,omitempty"`
-	PausedDate         string `json:"pausedDate,omitempty"`
-	ActiveIPCount      int    `json:"activeIpCount"`
-	IPCount            int    `json:"ipCount"`
-	DomainCount        int    `json:"domainCount"`
+	Email              string  `json:"email"`
+	Online             bool    `json:"online"`
+	TodayUp            int64   `json:"todayUp"`
+	TodayDown          int64   `json:"todayDown"`
+	TotalUp            int64   `json:"totalUp"`
+	TotalDown          int64   `json:"totalDown"`
+	CycleRealUp        int64   `json:"cycleRealUp"`
+	CycleRealDown      int64   `json:"cycleRealDown"`
+	CycleInjectedUp    int64   `json:"cycleInjectedUp"`
+	CycleInjectedDown  int64   `json:"cycleInjectedDown"`
+	RuleMultiplier     float64 `json:"ruleMultiplier"`
+	MultiplierActive   bool    `json:"multiplierActive,omitempty"`
+	DailyLimitBytes    int64   `json:"dailyLimitBytes"`
+	DailyLimitSource   string  `json:"dailyLimitSource,omitempty"`
+	PausedByDailyQuota bool    `json:"pausedByDailyQuota,omitempty"`
+	PausedDate         string  `json:"pausedDate,omitempty"`
+	ActiveIPCount      int     `json:"activeIpCount"`
+	IPCount            int     `json:"ipCount"`
+	DomainCount        int     `json:"domainCount"`
 }
 
 type DailyTrafficRow struct {
@@ -157,28 +183,41 @@ type IPHistoryRow struct {
 }
 
 type ClientDetailResponse struct {
-	Email               string            `json:"email"`
-	SubID               string            `json:"subId,omitempty"`
-	Group               string            `json:"group"`
-	Comment             string            `json:"comment"`
-	Enabled             bool              `json:"enabled"`
-	Online              bool              `json:"online"`
-	CurrentUp           int64             `json:"currentUp"`
-	CurrentDown         int64             `json:"currentDown"`
-	TotalUp             int64             `json:"totalUp"`
-	TotalDown           int64             `json:"totalDown"`
-	QuotaTotal          int64             `json:"quotaTotal"`
-	ExpiryTime          int64             `json:"expiryTime"`
-	DailyLimitBytes     int64             `json:"dailyLimitBytes"`
-	DailyLimitSource    string            `json:"dailyLimitSource,omitempty"`
-	PausedByDailyQuota  bool              `json:"pausedByDailyQuota,omitempty"`
-	PausedDate          string            `json:"pausedDate,omitempty"`
-	LastOnline          int64             `json:"lastOnline"`
-	ActiveIPCount       int               `json:"activeIpCount"`
-	ActiveWindowSeconds int64             `json:"activeWindowSeconds"`
-	ActiveIPs           []IPHistoryRow    `json:"activeIps"`
-	Daily               []DailyTrafficRow `json:"daily"`
-	IPs                 []IPHistoryRow    `json:"ips"`
+	Email                   string            `json:"email"`
+	SubID                   string            `json:"subId,omitempty"`
+	Group                   string            `json:"group"`
+	Comment                 string            `json:"comment"`
+	Enabled                 bool              `json:"enabled"`
+	Online                  bool              `json:"online"`
+	CurrentUp               int64             `json:"currentUp"`
+	CurrentDown             int64             `json:"currentDown"`
+	CycleRealUp             int64             `json:"cycleRealUp"`
+	CycleRealDown           int64             `json:"cycleRealDown"`
+	CycleInjectedUp         int64             `json:"cycleInjectedUp"`
+	CycleInjectedDown       int64             `json:"cycleInjectedDown"`
+	PendingMultiplierUp     int64             `json:"pendingMultiplierUp"`
+	PendingMultiplierDown   int64             `json:"pendingMultiplierDown"`
+	TotalInjectedUp         int64             `json:"totalInjectedUp"`
+	TotalInjectedDown       int64             `json:"totalInjectedDown"`
+	RuleMultiplier          float64           `json:"ruleMultiplier"`
+	MultiplierSource        string            `json:"multiplierSource,omitempty"`
+	MultiplierMinCycleBytes int64             `json:"multiplierMinCycleBytes,omitempty"`
+	MultiplierMinDailyBytes int64             `json:"multiplierMinDailyBytes,omitempty"`
+	MultiplierActive        bool              `json:"multiplierActive,omitempty"`
+	TotalUp                 int64             `json:"totalUp"`
+	TotalDown               int64             `json:"totalDown"`
+	QuotaTotal              int64             `json:"quotaTotal"`
+	ExpiryTime              int64             `json:"expiryTime"`
+	DailyLimitBytes         int64             `json:"dailyLimitBytes"`
+	DailyLimitSource        string            `json:"dailyLimitSource,omitempty"`
+	PausedByDailyQuota      bool              `json:"pausedByDailyQuota,omitempty"`
+	PausedDate              string            `json:"pausedDate,omitempty"`
+	LastOnline              int64             `json:"lastOnline"`
+	ActiveIPCount           int               `json:"activeIpCount"`
+	ActiveWindowSeconds     int64             `json:"activeWindowSeconds"`
+	ActiveIPs               []IPHistoryRow    `json:"activeIps"`
+	Daily                   []DailyTrafficRow `json:"daily"`
+	IPs                     []IPHistoryRow    `json:"ips"`
 }
 
 type SpeedPoint struct {
@@ -278,13 +317,14 @@ func OpenStore(dbPath string, loc *time.Location) (*Store, error) {
 	}
 
 	s := &Store{
-		db:          db,
-		loc:         loc,
-		onlineSet:   make(map[string]bool),
-		recentIPs:   make(map[string]map[string]int64),
-		logIPs:      make(map[string]map[string]int64),
-		clientCache: make(map[string]cachedClientState),
-		ipLastSeen:  make(map[string]int64),
+		db:                      db,
+		loc:                     loc,
+		onlineSet:               make(map[string]bool),
+		recentIPs:               make(map[string]map[string]int64),
+		logIPs:                  make(map[string]map[string]int64),
+		clientCache:             make(map[string]cachedClientState),
+		ipLastSeen:              make(map[string]int64),
+		multiplierMasterEnabled: true,
 		counts: cachedCounts{
 			ipByEmail:  make(map[string]int),
 			domByEmail: make(map[string]int),
@@ -395,6 +435,30 @@ func (s *Store) migrate() error {
 			enabled INTEGER NOT NULL DEFAULT 1,
 			pinned INTEGER NOT NULL DEFAULT 0,
 			sort_order INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS traffic_multiplier_rules (
+			scope_type TEXT NOT NULL,
+			scope_key TEXT NOT NULL,
+			multiplier REAL NOT NULL DEFAULT 1.0,
+			min_cycle_bytes INTEGER NOT NULL DEFAULT 0,
+			min_daily_bytes INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (scope_type, scope_key)
+		);`,
+		`CREATE TABLE IF NOT EXISTS traffic_multiplier_state (
+			email TEXT PRIMARY KEY,
+			cycle_real_up INTEGER NOT NULL DEFAULT 0,
+			cycle_real_down INTEGER NOT NULL DEFAULT 0,
+			cycle_injected_up INTEGER NOT NULL DEFAULT 0,
+			cycle_injected_down INTEGER NOT NULL DEFAULT 0,
+			pending_up INTEGER NOT NULL DEFAULT 0,
+			pending_down INTEGER NOT NULL DEFAULT 0,
+			total_injected_up INTEGER NOT NULL DEFAULT 0,
+			total_injected_down INTEGER NOT NULL DEFAULT 0,
+			last_flush_at INTEGER NOT NULL DEFAULT 0,
+			last_traffic_at INTEGER NOT NULL DEFAULT 0,
+			last_reset_count INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0
 		);`,
 	}
@@ -689,7 +753,29 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	if !s.lastPollAt.IsZero() {
 		prevPollSec = s.lastPollAt.Unix()
 	}
+	multiplierMaster := s.multiplierMasterEnabled
 	s.mu.RUnlock()
+
+	mCtx, _ := s.loadMultiplierContext()
+	mStates, err := s.loadMultiplierStatesMap()
+	if err != nil {
+		return err
+	}
+	todayTotals := make(map[string]int64)
+	if multiplierMaster && mCtx != nil && mCtx.Enabled {
+		dRows, err := s.db.Query(`SELECT email, up + down FROM daily_traffic WHERE date = ?`, dateStr)
+		if err != nil {
+			return err
+		}
+		for dRows.Next() {
+			var em string
+			var used int64
+			if dRows.Scan(&em, &used) == nil {
+				todayTotals[em] = used
+			}
+		}
+		_ = dRows.Close()
+	}
 
 	seededTotals := make(map[string][2]int64)
 	if seeder != nil {
@@ -757,6 +843,27 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	}
 	defer stmtIPApprox.Close()
 
+	stmtMultState, err := tx.Prepare(`INSERT INTO traffic_multiplier_state
+		(email, cycle_real_up, cycle_real_down, cycle_injected_up, cycle_injected_down, pending_up, pending_down, total_injected_up, total_injected_down, last_flush_at, last_traffic_at, last_reset_count, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(email) DO UPDATE SET
+			cycle_real_up=excluded.cycle_real_up,
+			cycle_real_down=excluded.cycle_real_down,
+			cycle_injected_up=excluded.cycle_injected_up,
+			cycle_injected_down=excluded.cycle_injected_down,
+			pending_up=excluded.pending_up,
+			pending_down=excluded.pending_down,
+			total_injected_up=excluded.total_injected_up,
+			total_injected_down=excluded.total_injected_down,
+			last_flush_at=excluded.last_flush_at,
+			last_traffic_at=excluded.last_traffic_at,
+			last_reset_count=excluded.last_reset_count,
+			updated_at=excluded.updated_at`)
+	if err != nil {
+		return err
+	}
+	defer stmtMultState.Close()
+
 	nextCacheUpdates := make(map[string]cachedClientState)
 	trafficDeltas := make(map[string]bool)
 
@@ -783,6 +890,9 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 			if _, err := stmtTotals.Exec(c.Email, c.Up, c.Down, initUp, initDown, c.Total, c.ExpiryTime, enabledInt, c.LastOnline, c.ResetCount, unixSec); err != nil {
 				return err
 			}
+			if _, err := stmtMultState.Exec(c.Email, c.Up, c.Down, 0, 0, 0, 0, 0, 0, 0, 0, c.ResetCount, unixSec); err != nil {
+				return err
+			}
 			nextCacheUpdates[c.Email] = cachedClientState{
 				lastUp: c.Up, lastDown: c.Down, totalUp: initUp, totalDown: initDown,
 				quotaTotal: c.Total, expiryTime: c.ExpiryTime, enabled: enabledInt,
@@ -795,6 +905,69 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		deltaDown := calcCounterDelta(st.lastDown, c.Down)
 		newTotalUp := st.totalUp + deltaUp
 		newTotalDown := st.totalDown + deltaDown
+
+		mSt, hasMSt := mStates[c.Email]
+		if !hasMSt {
+			mSt = MultiplierStateRow{
+				Email:          c.Email,
+				CycleRealUp:    st.lastUp,
+				CycleRealDown:  st.lastDown,
+				LastResetCount: st.resetCount,
+			}
+		}
+		isReset := c.ResetCount != mSt.LastResetCount || c.Up < st.lastUp || c.Down < st.lastDown
+		var prevCycleReal int64
+		if isReset {
+			prevCycleReal = 0
+			mSt.CycleRealUp = c.Up
+			mSt.CycleRealDown = c.Down
+			mSt.CycleInjectedUp = 0
+			mSt.CycleInjectedDown = 0
+			mSt.PendingUp = 0
+			mSt.PendingDown = 0
+			mSt.LastResetCount = c.ResetCount
+		} else {
+			prevCycleReal = mSt.CycleRealUp + mSt.CycleRealDown
+			mSt.CycleRealUp += deltaUp
+			mSt.CycleRealDown += deltaDown
+		}
+		currCycleReal := mSt.CycleRealUp + mSt.CycleRealDown
+
+		if deltaUp > 0 || deltaDown > 0 {
+			mSt.LastTrafficAt = unixSec
+			if multiplierMaster && mCtx != nil && mCtx.Enabled {
+				rule, _ := mCtx.Resolve(c.Email, st.group)
+				if rule.Multiplier > 1.0 {
+					prevDaily := todayTotals[c.Email]
+					currDaily := prevDaily + deltaUp + deltaDown
+					frac := multiplierEligibleFraction(rule, prevCycleReal, currCycleReal, prevDaily, currDaily, deltaUp+deltaDown)
+					if frac > 0 {
+						factor := (rule.Multiplier - 1.0) * frac
+						extraUp := int64(math.Round(float64(deltaUp) * factor))
+						extraDown := int64(math.Round(float64(deltaDown) * factor))
+						if extraUp > 0 {
+							mSt.PendingUp += extraUp
+						}
+						if extraDown > 0 {
+							mSt.PendingDown += extraDown
+						}
+					}
+				}
+			}
+			todayTotals[c.Email] += deltaUp + deltaDown
+		}
+
+		if !hasMSt || isReset || deltaUp > 0 || deltaDown > 0 {
+			mSt.UpdatedAt = unixSec
+			if _, err := stmtMultState.Exec(
+				mSt.Email, mSt.CycleRealUp, mSt.CycleRealDown, mSt.CycleInjectedUp, mSt.CycleInjectedDown,
+				mSt.PendingUp, mSt.PendingDown, mSt.TotalInjectedUp, mSt.TotalInjectedDown,
+				mSt.LastFlushAt, mSt.LastTrafficAt, mSt.LastResetCount, mSt.UpdatedAt,
+			); err != nil {
+				return err
+			}
+			mStates[c.Email] = mSt
+		}
 
 		changed := deltaUp > 0 || deltaDown > 0 ||
 			st.lastUp != c.Up || st.lastDown != c.Down ||
@@ -1345,22 +1518,41 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 	activeByEmail, activeList := s.snapshotActiveIPs(now.Unix(), DefaultActiveIPWindowSeconds)
 
 	quotaCtx, _ := s.loadQuotaContext()
+	mCtx, _ := s.loadMultiplierContext()
+	mMaster := s.isTrafficMultiplierMasterEnabled()
+	mEnabled := mMaster && mCtx != nil && mCtx.Enabled
 	todayDate := now.Format("2006-01-02")
 
+	todayUsedMap := make(map[string]int64)
+	if date != todayDate && mEnabled {
+		tRows, err := s.db.Query(`SELECT email, up + down FROM daily_traffic WHERE date = ?`, todayDate)
+		if err == nil {
+			for tRows.Next() {
+				var em string
+				var used int64
+				if tRows.Scan(&em, &used) == nil {
+					todayUsedMap[em] = used
+				}
+			}
+			_ = tRows.Close()
+		}
+	}
+
 	out := &OverviewResponse{
-		Date:                   date,
-		ServerNow:              now.Unix(),
-		ActiveIPs:              len(activeList),
-		ActiveWindowSeconds:    DefaultActiveIPWindowSeconds,
-		ActiveIPList:           activeList,
-		UniqueIPs:              uniqueIPs,
-		UniqueDomains:          uniqueDomains,
-		DailyQuotaEnabled:      quotaCtx.Enabled,
-		DefaultDailyQuotaBytes: quotaCtx.DefaultLimitBytes,
-		ServerStatus:           s.getServerStatus(),
-		AvailableGroups:        []string{},
-		DailySeries:            []DailyTrafficRow{},
-		Clients:                []ClientOverviewEntry{},
+		Date:                     date,
+		ServerNow:                now.Unix(),
+		ActiveIPs:                len(activeList),
+		ActiveWindowSeconds:      DefaultActiveIPWindowSeconds,
+		ActiveIPList:             activeList,
+		UniqueIPs:                uniqueIPs,
+		UniqueDomains:            uniqueDomains,
+		DailyQuotaEnabled:        quotaCtx.Enabled,
+		DefaultDailyQuotaBytes:   quotaCtx.DefaultLimitBytes,
+		TrafficMultiplierEnabled: mEnabled,
+		ServerStatus:             s.getServerStatus(),
+		AvailableGroups:          []string{},
+		DailySeries:              []DailyTrafficRow{},
+		Clients:                  []ClientOverviewEntry{},
 	}
 
 	rows, err := s.db.Query(`
@@ -1372,6 +1564,14 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 			t.enabled,
 			t.last_raw_up,
 			t.last_raw_down,
+			COALESCE(m.cycle_real_up, t.last_raw_up),
+			COALESCE(m.cycle_real_down, t.last_raw_down),
+			COALESCE(m.cycle_injected_up, 0),
+			COALESCE(m.cycle_injected_down, 0),
+			COALESCE(m.pending_up, 0),
+			COALESCE(m.pending_down, 0),
+			COALESCE(m.total_injected_up, 0),
+			COALESCE(m.total_injected_down, 0),
 			t.quota_total,
 			t.expiry_time,
 			COALESCE(d.up, 0),
@@ -1381,6 +1581,7 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 			t.last_online
 		FROM client_totals t
 		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?
+		LEFT JOIN traffic_multiplier_state m ON m.email = t.email
 		ORDER BY (COALESCE(d.up, 0) + COALESCE(d.down, 0)) DESC, (t.total_up + t.total_down) DESC, t.email ASC`, date)
 	if err != nil {
 		return nil, err
@@ -1393,6 +1594,8 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		var enabledInt int
 		if err := rows.Scan(
 			&item.Email, &item.SubID, &item.Group, &item.Comment, &enabledInt, &item.CurrentUp, &item.CurrentDown,
+			&item.CycleRealUp, &item.CycleRealDown, &item.CycleInjectedUp, &item.CycleInjectedDown,
+			&item.PendingMultiplierUp, &item.PendingMultiplierDown, &item.TotalInjectedUp, &item.TotalInjectedDown,
 			&item.QuotaTotal, &item.ExpiryTime, &item.TodayUp, &item.TodayDown,
 			&item.TotalUp, &item.TotalDown, &item.LastOnline,
 		); err != nil {
@@ -1409,6 +1612,18 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 			item.PausedDate = p.PausedDate
 			out.DailyQuotaPausedCount++
 		}
+		rule, rSrc := mCtx.Resolve(item.Email, item.Group)
+		item.RuleMultiplier = rule.Multiplier
+		item.MultiplierSource = rSrc
+		item.MultiplierMinCycleBytes = rule.MinCycleBytes
+		item.MultiplierMinDailyBytes = rule.MinDailyBytes
+		todayReal := item.TodayUp + item.TodayDown
+		if date != todayDate {
+			todayReal = todayUsedMap[item.Email]
+		}
+		if mEnabled && rule.IsActiveAt(item.CycleRealUp+item.CycleRealDown, todayReal) {
+			item.MultiplierActive = true
+		}
 		if item.Group != "" && !groupSeen[item.Group] {
 			groupSeen[item.Group] = true
 			out.AvailableGroups = append(out.AvailableGroups, item.Group)
@@ -1423,6 +1638,10 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		out.TodayDown += item.TodayDown
 		out.TotalUp += item.TotalUp
 		out.TotalDown += item.TotalDown
+		out.CycleInjectedUp += item.CycleInjectedUp
+		out.CycleInjectedDown += item.CycleInjectedDown
+		out.TotalInjectedUp += item.TotalInjectedUp
+		out.TotalInjectedDown += item.TotalInjectedDown
 		out.Clients = append(out.Clients, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -1484,6 +1703,23 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 	}
 	activeByEmail, _ := s.snapshotActiveIPs(time.Now().Unix(), DefaultActiveIPWindowSeconds)
 	quotaCtx, _ := s.loadQuotaContext()
+	mCtx, _ := s.loadMultiplierContext()
+	mEnabled := s.isTrafficMultiplierMasterEnabled() && mCtx != nil && mCtx.Enabled
+
+	todayUsedMap := make(map[string]int64)
+	if date != todayStr && mEnabled {
+		tRows, err := s.db.Query(`SELECT email, up + down FROM daily_traffic WHERE date = ?`, todayStr)
+		if err == nil {
+			for tRows.Next() {
+				var em string
+				var used int64
+				if tRows.Scan(&em, &used) == nil {
+					todayUsedMap[em] = used
+				}
+			}
+			_ = tRows.Close()
+		}
+	}
 
 	rows, err := s.db.Query(`
 		SELECT
@@ -1492,9 +1728,14 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 			COALESCE(d.up, 0),
 			COALESCE(d.down, 0),
 			t.total_up,
-			t.total_down
+			t.total_down,
+			COALESCE(m.cycle_real_up, t.last_raw_up),
+			COALESCE(m.cycle_real_down, t.last_raw_down),
+			COALESCE(m.cycle_injected_up, 0),
+			COALESCE(m.cycle_injected_down, 0)
 		FROM client_totals t
-		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?`, date)
+		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?
+		LEFT JOIN traffic_multiplier_state m ON m.email = t.email`, date)
 	if err != nil {
 		return nil, err
 	}
@@ -1504,7 +1745,10 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 	for rows.Next() {
 		var item ClientBatchSummary
 		var grp string
-		if err := rows.Scan(&item.Email, &grp, &item.TodayUp, &item.TodayDown, &item.TotalUp, &item.TotalDown); err != nil {
+		if err := rows.Scan(
+			&item.Email, &grp, &item.TodayUp, &item.TodayDown, &item.TotalUp, &item.TotalDown,
+			&item.CycleRealUp, &item.CycleRealDown, &item.CycleInjectedUp, &item.CycleInjectedDown,
+		); err != nil {
 			return nil, err
 		}
 		item.Online = onlineMap[item.Email]
@@ -1515,6 +1759,15 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 		if p, ok := quotaCtx.Pauses[item.Email]; ok && p.PausedDate == todayStr {
 			item.PausedByDailyQuota = true
 			item.PausedDate = p.PausedDate
+		}
+		rule, _ := mCtx.Resolve(item.Email, grp)
+		item.RuleMultiplier = rule.Multiplier
+		todayReal := item.TodayUp + item.TodayDown
+		if date != todayStr {
+			todayReal = todayUsedMap[item.Email]
+		}
+		if mEnabled && rule.IsActiveAt(item.CycleRealUp+item.CycleRealDown, todayReal) {
+			item.MultiplierActive = true
 		}
 		res[item.Email] = item
 	}
@@ -1534,8 +1787,30 @@ func (s *Store) GetClientDetail(email string, bucketSeconds ...int) (*ClientDeta
 		IPs:                 []IPHistoryRow{},
 	}
 	var enabledInt int
-	err := s.db.QueryRow(`SELECT sub_id, client_group, comment, enabled, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, last_online FROM client_totals WHERE email = ?`, email).
-		Scan(&detail.SubID, &detail.Group, &detail.Comment, &enabledInt, &detail.CurrentUp, &detail.CurrentDown, &detail.TotalUp, &detail.TotalDown, &detail.QuotaTotal, &detail.ExpiryTime, &detail.LastOnline)
+	err := s.db.QueryRow(`SELECT
+		t.sub_id, t.client_group, t.comment, t.enabled,
+		t.last_raw_up, t.last_raw_down,
+		COALESCE(m.cycle_real_up, t.last_raw_up),
+		COALESCE(m.cycle_real_down, t.last_raw_down),
+		COALESCE(m.cycle_injected_up, 0),
+		COALESCE(m.cycle_injected_down, 0),
+		COALESCE(m.pending_up, 0),
+		COALESCE(m.pending_down, 0),
+		COALESCE(m.total_injected_up, 0),
+		COALESCE(m.total_injected_down, 0),
+		t.total_up, t.total_down, t.quota_total, t.expiry_time, t.last_online
+	FROM client_totals t
+	LEFT JOIN traffic_multiplier_state m ON m.email = t.email
+	WHERE t.email = ?`, email).
+		Scan(
+			&detail.SubID, &detail.Group, &detail.Comment, &enabledInt,
+			&detail.CurrentUp, &detail.CurrentDown,
+			&detail.CycleRealUp, &detail.CycleRealDown,
+			&detail.CycleInjectedUp, &detail.CycleInjectedDown,
+			&detail.PendingMultiplierUp, &detail.PendingMultiplierDown,
+			&detail.TotalInjectedUp, &detail.TotalInjectedDown,
+			&detail.TotalUp, &detail.TotalDown, &detail.QuotaTotal, &detail.ExpiryTime, &detail.LastOnline,
+		)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
@@ -1548,6 +1823,17 @@ func (s *Store) GetClientDetail(email string, bucketSeconds ...int) (*ClientDeta
 	if p, ok := quotaCtx.Pauses[email]; ok && p.PausedDate == todayStr {
 		detail.PausedByDailyQuota = true
 		detail.PausedDate = p.PausedDate
+	}
+	mCtx, _ := s.loadMultiplierContext()
+	rule, rSrc := mCtx.Resolve(email, detail.Group)
+	detail.RuleMultiplier = rule.Multiplier
+	detail.MultiplierSource = rSrc
+	detail.MultiplierMinCycleBytes = rule.MinCycleBytes
+	detail.MultiplierMinDailyBytes = rule.MinDailyBytes
+	var todayReal int64
+	_ = s.db.QueryRow(`SELECT COALESCE(up + down, 0) FROM daily_traffic WHERE date = ? AND email = ?`, todayStr, email).Scan(&todayReal)
+	if s.isTrafficMultiplierMasterEnabled() && mCtx != nil && mCtx.Enabled && rule.IsActiveAt(detail.CycleRealUp+detail.CycleRealDown, todayReal) {
+		detail.MultiplierActive = true
 	}
 
 	s.mu.RLock()

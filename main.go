@@ -16,7 +16,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "v2.6.0"
+var Version = "v2.7.0"
 
 func main() {
 	cfg, err := loadConfig()
@@ -39,6 +39,7 @@ func main() {
 		log.Fatalf("open store: %v", err)
 	}
 	defer store.Close()
+	store.SetTrafficMultiplierMasterEnabled(cfg.TrafficMultiplierEnabled)
 
 	if err := store.SeedDailyQuotaDefaults(cfg.DefaultDailyQuotaB); err != nil {
 		log.Printf("seed daily quota defaults failed: %v", err)
@@ -48,6 +49,19 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	var pollTrafficMu sync.Mutex
+	pollAndFlushTraffic := func(runCtx context.Context, forceFlush bool) (*MultiplierFlushResult, error) {
+		pollTrafficMu.Lock()
+		defer pollTrafficMu.Unlock()
+		snap := pollTrafficOnce(runCtx, cfg, client, store)
+		if snap == nil {
+			return &MultiplierFlushResult{Flushed: []string{}}, nil
+		}
+		reqCtx, cancel := context.WithTimeout(runCtx, 15*time.Second)
+		defer cancel()
+		return store.ReconcileMultipliers(reqCtx, time.Now(), cfg.TrafficMultiplierEnabled, snap, client, forceFlush)
+	}
 
 	var reconcileMu sync.Mutex
 	reconcileOnce := func(runCtx context.Context) (*ReconcileResult, error) {
@@ -60,7 +74,9 @@ func main() {
 
 	// Seed IP cache before the first traffic sample for accurate single-IP attribution.
 	pollIPsOnce(ctx, client, store)
-	pollTrafficOnce(ctx, cfg, client, store)
+	if _, err := pollAndFlushTraffic(ctx, false); err != nil {
+		log.Printf("traffic multiplier reconcile failed: %v", err)
+	}
 	pollMetaOnce(ctx, client, store)
 	if _, err := reconcileOnce(ctx); err != nil {
 		log.Printf("daily quota reconcile failed: %v", err)
@@ -80,7 +96,9 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				pollTrafficOnce(ctx, cfg, client, store)
+				if _, err := pollAndFlushTraffic(ctx, false); err != nil {
+					log.Printf("traffic multiplier reconcile failed: %v", err)
+				}
 				if _, err := reconcileOnce(ctx); err != nil {
 					log.Printf("daily quota reconcile failed: %v", err)
 				}
@@ -174,15 +192,15 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           NewServer(cfg, store, reconcileOnce).Handler(),
+		Handler:           NewServer(cfg, store, reconcileOnce).WithMultiplierFlush(pollAndFlushTraffic).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("xui-monitor %s listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, daily_quota=%v, speed_retention=%dd, domain_retention=%dd)",
-		Version, cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath, cfg.LogFile, cfg.DailyQuotaEnabled, cfg.SpeedRetentionDays, cfg.DomainRetentionDays)
+	log.Printf("xui-monitor %s listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, daily_quota=%v, traffic_multiplier=%v, speed_retention=%dd, domain_retention=%dd)",
+		Version, cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath, cfg.LogFile, cfg.DailyQuotaEnabled, cfg.TrafficMultiplierEnabled, cfg.SpeedRetentionDays, cfg.DomainRetentionDays)
 
 	go func() {
 		<-ctx.Done()
@@ -228,13 +246,13 @@ func pollIPsOnce(ctx context.Context, client *XUIClient, store *Store) {
 	}
 }
 
-func pollTrafficOnce(ctx context.Context, cfg *Config, client *XUIClient, store *Store) {
+func pollTrafficOnce(ctx context.Context, cfg *Config, client *XUIClient, store *Store) *TrafficSnapshot {
 	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	snap, err := client.FetchTrafficSnapshot(reqCtx)
 	if err != nil {
 		log.Printf("poll traffic snapshot failed: %v", err)
-		return
+		return nil
 	}
 	if onlines, err := client.FetchOnlineClients(reqCtx); err != nil {
 		log.Printf("poll online clients failed: %v", err)
@@ -252,7 +270,9 @@ func pollTrafficOnce(ctx context.Context, cfg *Config, client *XUIClient, store 
 	}
 	if err := store.ApplyTrafficSnapshot(time.Now(), snap, cfg.BucketSeconds, seeder); err != nil {
 		log.Printf("save traffic snapshot failed: %v", err)
+		return nil
 	}
+	return snap
 }
 
 func pollMetaOnce(ctx context.Context, client *XUIClient, store *Store) {

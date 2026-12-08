@@ -198,6 +198,25 @@ func (c *XUIClient) BulkEnable(ctx context.Context, emails []string) (*BulkSetEn
 	return c.bulkSetEnable(ctx, "/panel/api/clients/bulkEnable", emails)
 }
 
+// UpdateClientTraffic calls POST /panel/api/clients/updateTraffic/<email> to overwrite current cycle upload/download.
+func (c *XUIClient) UpdateClientTraffic(ctx context.Context, email string, upload, download int64) error {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return fmt.Errorf("email is required")
+	}
+	if upload < 0 {
+		upload = 0
+	}
+	if download < 0 {
+		download = 0
+	}
+	path := "/panel/api/clients/updateTraffic/" + url.PathEscape(email)
+	return c.postJSONBody(ctx, path, map[string]int64{
+		"upload":   upload,
+		"download": download,
+	}, nil)
+}
+
 func (c *XUIClient) bulkSetEnable(ctx context.Context, path string, emails []string) (*BulkSetEnableResult, error) {
 	if len(emails) == 0 {
 		return &BulkSetEnableResult{}, nil

@@ -24,9 +24,10 @@ const authCookieName = "xui_monitor_auth"
 
 // Server serves the embedded single-page Web UI and monitoring/quota APIs.
 type Server struct {
-	cfg         *Config
-	store       *Store
-	reconcileFn func(context.Context) (*ReconcileResult, error)
+	cfg               *Config
+	store             *Store
+	reconcileFn       func(context.Context) (*ReconcileResult, error)
+	multiplierFlushFn func(context.Context, bool) (*MultiplierFlushResult, error)
 }
 
 func NewServer(cfg *Config, store *Store, reconcileFn ...func(context.Context) (*ReconcileResult, error)) *Server {
@@ -35,6 +36,11 @@ func NewServer(cfg *Config, store *Store, reconcileFn ...func(context.Context) (
 		fn = reconcileFn[0]
 	}
 	return &Server{cfg: cfg, store: store, reconcileFn: fn}
+}
+
+func (s *Server) WithMultiplierFlush(fn func(context.Context, bool) (*MultiplierFlushResult, error)) *Server {
+	s.multiplierFlushFn = fn
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -56,6 +62,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/quota/rule", s.requireAuth(s.handleQuotaRuleUpsert))
 	mux.HandleFunc("/api/quota/rule/delete", s.requireAuth(s.handleQuotaRuleDelete))
 	mux.HandleFunc("/api/quota/reconcile", s.requireAuth(s.handleQuotaReconcile))
+	mux.HandleFunc("/api/multiplier/config", s.requireAuth(s.handleMultiplierConfig))
+	mux.HandleFunc("/api/multiplier/settings", s.requireAuth(s.handleMultiplierSettings))
+	mux.HandleFunc("/api/multiplier/rule", s.requireAuth(s.handleMultiplierRuleUpsert))
+	mux.HandleFunc("/api/multiplier/rule/delete", s.requireAuth(s.handleMultiplierRuleDelete))
+	mux.HandleFunc("/api/multiplier/flush", s.requireAuth(s.handleMultiplierFlush))
+	mux.HandleFunc("/api/multiplier/clear-pending", s.requireAuth(s.handleMultiplierClearPending))
 	mux.HandleFunc("/api/notices", s.requireAuth(s.handleNoticesList))
 	mux.HandleFunc("/api/notices/upsert", s.requireAuth(s.handleNoticeUpsert))
 	mux.HandleFunc("/api/notices/reorder", s.requireAuth(s.handleNoticeReorder))
@@ -568,6 +580,173 @@ func (s *Server) handleQuotaReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleMultiplierConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	data, err := s.store.GetMultiplierConfig(s.cfg.TrafficMultiplierEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleMultiplierSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled              *bool    `json:"enabled"`
+		DefaultMultiplier    *float64 `json:"defaultMultiplier"`
+		DefaultMinCycleBytes *int64   `json:"defaultMinCycleBytes"`
+		DefaultMinDailyBytes *int64   `json:"defaultMinDailyBytes"`
+		FlushStepBytes       *int64   `json:"flushStepBytes"`
+		IdleFlushSeconds     *int64   `json:"idleFlushSeconds"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.store.SetMultiplierSettings(req.Enabled, req.DefaultMultiplier, req.DefaultMinCycleBytes, req.DefaultMinDailyBytes, req.FlushStepBytes, req.IdleFlushSeconds); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	cfgResp, err := s.store.GetMultiplierConfig(s.cfg.TrafficMultiplierEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"config": cfgResp})
+}
+
+func (s *Server) handleMultiplierRuleUpsert(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ScopeType     string   `json:"scopeType"`
+		ScopeKey      string   `json:"scopeKey"`
+		ScopeKeys     []string `json:"scopeKeys"`
+		Multiplier    float64  `json:"multiplier"`
+		MinCycleBytes int64    `json:"minCycleBytes"`
+		MinDailyBytes int64    `json:"minDailyBytes"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	keys := req.ScopeKeys
+	if req.ScopeKey != "" {
+		keys = append([]string{req.ScopeKey}, keys...)
+	}
+	if len(keys) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "scopeKey is required"})
+		return
+	}
+	for _, k := range keys {
+		if err := s.store.UpsertMultiplierRule(req.ScopeType, k, req.Multiplier, req.MinCycleBytes, req.MinDailyBytes); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	cfgResp, err := s.store.GetMultiplierConfig(s.cfg.TrafficMultiplierEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"config": cfgResp})
+}
+
+func (s *Server) handleMultiplierRuleDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ScopeType string   `json:"scopeType"`
+		ScopeKey  string   `json:"scopeKey"`
+		ScopeKeys []string `json:"scopeKeys"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	keys := req.ScopeKeys
+	if req.ScopeKey != "" {
+		keys = append([]string{req.ScopeKey}, keys...)
+	}
+	if len(keys) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "scopeKey is required"})
+		return
+	}
+	for _, k := range keys {
+		if err := s.store.DeleteMultiplierRule(req.ScopeType, k); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	cfgResp, err := s.store.GetMultiplierConfig(s.cfg.TrafficMultiplierEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"config": cfgResp})
+}
+
+func (s *Server) handleMultiplierFlush(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var flushRes *MultiplierFlushResult
+	if s.multiplierFlushFn != nil {
+		rCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		res, err := s.multiplierFlushFn(rCtx, true)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		flushRes = res
+	} else {
+		flushRes = &MultiplierFlushResult{Flushed: []string{}}
+	}
+	cfgResp, err := s.store.GetMultiplierConfig(s.cfg.TrafficMultiplierEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flush": flushRes, "config": cfgResp})
+}
+
+func (s *Server) handleMultiplierClearPending(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.store.ClearPendingMultiplier(req.Email); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	cfgResp, err := s.store.GetMultiplierConfig(s.cfg.TrafficMultiplierEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"config": cfgResp})
 }
 
 func (s *Server) handleNoticesList(w http.ResponseWriter, r *http.Request) {

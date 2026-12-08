@@ -1000,3 +1000,255 @@ func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 		t.Fatalf("sub-widget.js must not contain removed scope/pinned badges")
 	}
 }
+
+type mockMultiplierPanel struct {
+	updates []struct {
+		email string
+		up    int64
+		down  int64
+	}
+}
+
+func (m *mockMultiplierPanel) UpdateClientTraffic(_ context.Context, email string, upload, download int64) error {
+	m.updates = append(m.updates, struct {
+		email string
+		up    int64
+		down  int64
+	}{email: email, up: upload, down: download})
+	return nil
+}
+
+func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
+	store := openTestStore(t)
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, store.loc)
+
+	_ = store.ApplyTrafficSnapshot(t0, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u1", Enable: true, Up: 0, Down: 0, Total: 100000},
+			{Email: "u2", Enable: true, Up: 0, Down: 0, Total: 100000},
+			{Email: "u3", Enable: true, Up: 0, Down: 0, Total: 100000},
+		},
+	}, 60, nil)
+	_ = store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "u1", SubID: "s1", Group: "vip", Enable: true},
+		{Email: "u2", SubID: "s2", Group: "vip", Enable: true},
+		{Email: "u3", SubID: "s3", Group: "other", Enable: true},
+	})
+
+	enTrue := true
+	step := int64(2000)
+	idle := int64(30)
+	if err := store.SetMultiplierSettings(&enTrue, nil, nil, nil, &step, &idle); err != nil {
+		t.Fatalf("SetMultiplierSettings: %v", err)
+	}
+	if err := store.UpsertMultiplierRule("group", "vip", 1.25, 4000, 0); err != nil {
+		t.Fatalf("UpsertMultiplierRule group: %v", err)
+	}
+	if err := store.UpsertMultiplierRule("client", "u2", 1.0, 0, 0); err != nil {
+		t.Fatalf("UpsertMultiplierRule u2: %v", err)
+	}
+	if err := store.UpsertMultiplierRule("client", "u3", 1.3, 0, 0); err != nil {
+		t.Fatalf("UpsertMultiplierRule u3: %v", err)
+	}
+
+	panel := &mockMultiplierPanel{}
+
+	// Poll 1:
+	// - u1: total 3000 < 4000 threshold -> no pending
+	// - u2: exempt 1.0 -> no pending
+	// - u3: 1.3x -> extraUp=300, extraDown=3000 (total pending 3300 >= 2000 step -> flushes immediately)
+	t1 := t0.Add(15 * time.Second)
+	snap1 := &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u1", Enable: true, Up: 1000, Down: 2000, Total: 100000},
+			{Email: "u2", Enable: true, Up: 1000, Down: 4000, Total: 100000},
+			{Email: "u3", Enable: true, Up: 1000, Down: 10000, Total: 100000},
+		},
+	}
+	if err := store.ApplyTrafficSnapshot(t1, snap1, 60, nil); err != nil {
+		t.Fatalf("poll 1: %v", err)
+	}
+	fl1, err := store.ReconcileMultipliers(context.Background(), t1, true, snap1, panel, false)
+	if err != nil {
+		t.Fatalf("ReconcileMultipliers 1: %v", err)
+	}
+	if len(fl1.Flushed) != 1 || fl1.Flushed[0] != "u3" {
+		t.Fatalf("expected only u3 flushed, got %+v", fl1)
+	}
+	if len(panel.updates) != 1 || panel.updates[0].email != "u3" || panel.updates[0].up != 1300 || panel.updates[0].down != 13000 {
+		t.Fatalf("unexpected u3 updateTraffic payload: %+v", panel.updates)
+	}
+
+	// Poll 2:
+	// - u1 crosses 4000 threshold (3000 -> 7000, delta 4000, eligible fraction = 3000/4000 = 0.75, factor = 0.25*0.75 = 0.1875)
+	//   extraUp = round(1000*0.1875)=188, extraDown = round(3000*0.1875)=563, pending=751 (< 2000 step)
+	// - u3 reports panel (1300+200=1500, 13000+1000=14000) -> MUST NOT double-count previously injected (300, 3000)!
+	//   real delta = (200, 1000), pending = (60, 300), total=360 (< 2000 step)
+	t2 := t0.Add(30 * time.Second)
+	snap2 := &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u1", Enable: true, Up: 2000, Down: 5000, Total: 100000},
+			{Email: "u2", Enable: true, Up: 1000, Down: 4000, Total: 100000},
+			{Email: "u3", Enable: true, Up: 1500, Down: 14000, Total: 100000},
+		},
+	}
+	if err := store.ApplyTrafficSnapshot(t2, snap2, 60, nil); err != nil {
+		t.Fatalf("poll 2: %v", err)
+	}
+	fl2, err := store.ReconcileMultipliers(context.Background(), t2, true, snap2, panel, false)
+	if err != nil {
+		t.Fatalf("ReconcileMultipliers 2: %v", err)
+	}
+	if len(fl2.Flushed) != 0 {
+		t.Fatalf("expected 0 flushed before step/idle, got %+v", fl2)
+	}
+
+	// Idle flush after 35s of inactivity flushes both u1 and u3 leftovers cleanly.
+	flIdle, err := store.ReconcileMultipliers(context.Background(), t2.Add(35*time.Second), true, snap2, panel, false)
+	if err != nil {
+		t.Fatalf("ReconcileMultipliers idle: %v", err)
+	}
+	if len(flIdle.Flushed) != 2 || flIdle.Flushed[0] != "u1" || flIdle.Flushed[1] != "u3" {
+		t.Fatalf("expected u1 and u3 idle flushed, got %+v", flIdle)
+	}
+	if panel.updates[1].email != "u1" || panel.updates[1].up != 2188 || panel.updates[1].down != 5563 {
+		t.Fatalf("unexpected u1 idle update: %+v", panel.updates[1])
+	}
+	if panel.updates[2].email != "u3" || panel.updates[2].up != 1560 || panel.updates[2].down != 14300 {
+		t.Fatalf("unexpected u3 idle update: %+v", panel.updates[2])
+	}
+
+	// Verify real vs multiplied ledgers in GetClientDetail.
+	d1, err := store.GetClientDetail("u1")
+	if err != nil {
+		t.Fatalf("GetClientDetail u1: %v", err)
+	}
+	if d1.CycleRealUp != 2000 || d1.CycleRealDown != 5000 || d1.CurrentUp != 2188 || d1.CurrentDown != 5563 || d1.CycleInjectedUp != 188 || d1.CycleInjectedDown != 563 || !d1.MultiplierActive {
+		t.Fatalf("unexpected u1 dual ledger: %+v", d1)
+	}
+	d3, err := store.GetClientDetail("u3")
+	if err != nil {
+		t.Fatalf("GetClientDetail u3: %v", err)
+	}
+	if d3.TotalUp != 1200 || d3.TotalDown != 11000 || d3.CycleRealUp != 1200 || d3.CycleRealDown != 11000 || d3.CurrentUp != 1560 || d3.CurrentDown != 14300 || d3.CycleInjectedUp != 360 || d3.CycleInjectedDown != 3300 {
+		t.Fatalf("unexpected u3 dual ledger (must not double count): %+v", d3)
+	}
+
+	// Overview totals must keep 100% pure real traffic while reporting cycleInjected separately.
+	ov, err := store.GetOverview("2026-12-08", 30)
+	if err != nil {
+		t.Fatalf("GetOverview: %v", err)
+	}
+	if ov.TodayUp != 4200 || ov.TodayDown != 20000 || ov.TotalUp != 4200 || ov.TotalDown != 20000 {
+		t.Fatalf("overview real totals polluted: today=(%d,%d) total=(%d,%d)", ov.TodayUp, ov.TodayDown, ov.TotalUp, ov.TotalDown)
+	}
+	if ov.CycleInjectedUp != 548 || ov.CycleInjectedDown != 3863 {
+		t.Fatalf("unexpected overview cycleInjected: (%d,%d)", ov.CycleInjectedUp, ov.CycleInjectedDown)
+	}
+
+	// Poll 3: Reset u3 (ResetCount=1, counters drop) -> clears cycle real/injected/pending, keeps historical totals!
+	t3 := t2.Add(50 * time.Second)
+	snap3 := &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u1", Enable: true, Up: 2188, Down: 5563, Total: 100000},
+			{Email: "u2", Enable: true, Up: 1000, Down: 4000, Total: 100000},
+			{Email: "u3", Enable: true, Up: 100, Down: 200, ResetCount: 1, Total: 100000},
+		},
+	}
+	if err := store.ApplyTrafficSnapshot(t3, snap3, 60, nil); err != nil {
+		t.Fatalf("poll 3 reset: %v", err)
+	}
+	d3AfterReset, err := store.GetClientDetail("u3")
+	if err != nil {
+		t.Fatalf("GetClientDetail u3 after reset: %v", err)
+	}
+	if d3AfterReset.CycleRealUp != 100 || d3AfterReset.CycleRealDown != 200 || d3AfterReset.CycleInjectedUp != 0 || d3AfterReset.CycleInjectedDown != 0 {
+		t.Fatalf("expected reset cycle counters for u3, got %+v", d3AfterReset)
+	}
+	if d3AfterReset.TotalUp != 1300 || d3AfterReset.TotalDown != 11200 || d3AfterReset.TotalInjectedUp != 360 || d3AfterReset.TotalInjectedDown != 3300 {
+		t.Fatalf("expected historical totals preserved across reset for u3, got %+v", d3AfterReset)
+	}
+}
+
+func TestMultiplierHTTPAPIAndPublicIsolation(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, store.loc)
+	_ = store.ApplyTrafficSnapshot(now, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{{Email: "alice", Enable: true, Up: 100, Down: 200, Total: 10000}},
+	}, 60, nil)
+	_ = store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "alice", SubID: "sub-alice-mult", Group: "vip", Enable: true},
+	})
+
+	cfg := &Config{
+		BasePath:                 "/mon",
+		AuthToken:                "secret",
+		BucketSeconds:            60,
+		TrafficMultiplierEnabled: true,
+		Location:                 store.loc,
+	}
+	handler := NewServer(cfg, store).Handler()
+
+	postAuthed := func(path string, payload any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s failed: %d %s", path, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+
+	postAuthed("/mon/api/multiplier/settings", map[string]any{
+		"enabled":        true,
+		"flushStepBytes": 10 * 1024 * 1024,
+	})
+	postAuthed("/mon/api/multiplier/rule", map[string]any{
+		"scopeType":     "group",
+		"scopeKeys":     []string{"vip"},
+		"multiplier":    1.2,
+		"minCycleBytes": 1000,
+	})
+	postAuthed("/mon/api/multiplier/rule", map[string]any{
+		"scopeType":  "client",
+		"scopeKey":   "alice",
+		"multiplier": 1.3,
+	})
+
+	reqCfg := httptest.NewRequest(http.MethodGet, "/mon/api/multiplier/config", nil)
+	reqCfg.Header.Set("Authorization", "Bearer secret")
+	recCfg := httptest.NewRecorder()
+	handler.ServeHTTP(recCfg, reqCfg)
+	if recCfg.Code != http.StatusOK {
+		t.Fatalf("GET /api/multiplier/config status=%d", recCfg.Code)
+	}
+	var mCfg MultiplierConfigResponse
+	if err := json.Unmarshal(recCfg.Body.Bytes(), &mCfg); err != nil {
+		t.Fatalf("decode multiplier config: %v", err)
+	}
+	if !mCfg.Enabled || len(mCfg.GroupRules) != 1 || len(mCfg.ClientRules) != 1 || mCfg.ClientRules[0].Multiplier != 1.3 {
+		t.Fatalf("unexpected multiplier config: %+v", mCfg)
+	}
+
+	// Public sub-info must NEVER expose multiplier settings.
+	reqPub := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-mult", nil)
+	recPub := httptest.NewRecorder()
+	handler.ServeHTTP(recPub, reqPub)
+	if recPub.Code != http.StatusOK {
+		t.Fatalf("public sub-info status=%d", recPub.Code)
+	}
+	if bytes.Contains(recPub.Body.Bytes(), []byte("multiplier")) || bytes.Contains(recPub.Body.Bytes(), []byte("vip")) {
+		t.Fatalf("public sub-info leaked internal multiplier/group info: %s", recPub.Body.String())
+	}
+
+	postAuthed("/mon/api/multiplier/rule/delete", map[string]any{
+		"scopeType": "client",
+		"scopeKey":  "alice",
+	})
+	postAuthed("/mon/api/multiplier/clear-pending", map[string]any{
+		"email": "*",
+	})
+}

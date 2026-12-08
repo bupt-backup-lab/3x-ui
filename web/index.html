@@ -464,6 +464,53 @@
     .sub-preview-box.dark .sub-preview-card.pinned {
       border-color: rgba(251,191,36,.40); border-left-color: #fbbf24; background: rgba(180,83,9,.24); color: #fef3c7;
     }
+
+    /* Multi-select tag dropdown (Ant Design / 3x-ui style) */
+    .ms-wrap { position: relative; flex: 1; min-width: 210px; }
+    .ms-box {
+      min-height: 36px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+      padding: 4px 26px 4px 8px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--card); cursor: text; transition: border-color .15s; position: relative;
+    }
+    .ms-box.open, .ms-box:focus-within { border-color: var(--accent); }
+    .ms-box.disabled { opacity: 0.55; cursor: not-allowed; background: var(--card-2); }
+    .ms-chip {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px;
+      font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent);
+      border: 1px solid rgba(56,189,248,0.28); max-width: 100%;
+    }
+    .ms-chip-x {
+      border: none; background: transparent; color: inherit; cursor: pointer;
+      padding: 0 2px; font-size: 13px; line-height: 1; opacity: 0.78;
+    }
+    .ms-chip-x:hover { opacity: 1; background: transparent; border-color: transparent; }
+    .ms-input {
+      border: none !important; background: transparent !important; padding: 2px 4px !important;
+      flex: 1 1 90px; min-width: 80px; font-size: 13px; color: var(--text); outline: none;
+    }
+    .ms-arrow {
+      position: absolute; right: 9px; top: 50%; transform: translateY(-50%);
+      font-size: 10px; color: var(--muted); pointer-events: none;
+    }
+    .ms-drop {
+      position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 95;
+      max-height: 240px; overflow-y: auto; background: var(--bg-elev);
+      border: 1px solid var(--border); border-radius: 9px; box-shadow: var(--shadow); display: none;
+    }
+    .ms-drop.open { display: block; }
+    .ms-drop-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 11.5px;
+      color: var(--muted); background: var(--card-2); position: sticky; top: 0; z-index: 1;
+    }
+    .ms-opt {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 7px 10px; font-size: 12.5px; cursor: pointer;
+      border-bottom: 1px solid rgba(148,163,184,0.08);
+    }
+    .ms-opt:hover { background: var(--card-2); }
+    .ms-opt.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .ms-opt-sub { font-size: 11.5px; color: var(--muted); font-weight: 400; }
     .code-pre {
       font-family: var(--mono); font-size: 11.5px; background: var(--bg); color: var(--text-2);
       border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto;
@@ -2159,10 +2206,261 @@
       });
     }
 
+    function createTagSelect(mountEl, cfg = {}) {
+      let options = Array.isArray(cfg.options) ? cfg.options : [];
+      let selected = Array.from(new Set((cfg.selected || []).map(v => String(v || '').trim()).filter(Boolean)));
+      let single = Boolean(cfg.single);
+      let disabled = Boolean(cfg.disabled);
+      let placeholder = cfg.placeholder || '点击选择（可多选或输入筛选）...';
+      let isOpen = false;
+
+      mountEl.innerHTML = `
+        <div class="ms-wrap">
+          <div class="ms-box ${disabled ? 'disabled' : ''}" tabindex="-1">
+            <span class="ms-chips" style="display:contents"></span>
+            <input class="ms-input" type="text" autocomplete="off" ${disabled ? 'disabled' : ''} placeholder="${esc(placeholder)}">
+            <span class="ms-arrow">▾</span>
+          </div>
+          <div class="ms-drop"></div>
+        </div>
+      `;
+      const wrap = mountEl.querySelector('.ms-wrap');
+      const box = mountEl.querySelector('.ms-box');
+      const chipsWrap = mountEl.querySelector('.ms-chips');
+      const input = mountEl.querySelector('.ms-input');
+      const drop = mountEl.querySelector('.ms-drop');
+
+      const setOpen = (open) => {
+        if (disabled) open = false;
+        isOpen = open;
+        box.classList.toggle('open', open);
+        drop.classList.toggle('open', open);
+        if (open) renderDrop();
+      };
+
+      const renderChips = () => {
+        chipsWrap.innerHTML = selected.map(v => `
+          <span class="ms-chip">
+            <span>${esc(v)}</span>
+            ${disabled ? '' : `<button type="button" class="ms-chip-x" data-rm="${esc(v)}" title="移除">×</button>`}
+          </span>
+        `).join('');
+        input.placeholder = selected.length ? (single ? '' : '继续选择或输入...') : placeholder;
+        chipsWrap.querySelectorAll('.ms-chip-x').forEach(btn => {
+          btn.onclick = (e) => {
+            e.stopPropagation();
+            if (disabled) return;
+            const rm = btn.dataset.rm;
+            selected = selected.filter(x => x !== rm);
+            renderChips();
+            if (isOpen) renderDrop();
+          };
+        });
+      };
+
+      const addVal = (raw) => {
+        const parts = String(raw || '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+        if (!parts.length) return;
+        if (single) {
+          selected = [parts[0]];
+          input.value = '';
+          setOpen(false);
+        } else {
+          parts.forEach(p => { if (!selected.includes(p)) selected.push(p); });
+          input.value = '';
+        }
+        renderChips();
+        if (isOpen) renderDrop();
+      };
+
+      const toggleVal = (val) => {
+        if (single) {
+          selected = [val];
+          input.value = '';
+          renderChips();
+          setOpen(false);
+          return;
+        }
+        if (selected.includes(val)) {
+          selected = selected.filter(x => x !== val);
+        } else {
+          selected.push(val);
+        }
+        input.value = '';
+        renderChips();
+        renderDrop();
+        input.focus();
+      };
+
+      const renderDrop = () => {
+        const q = input.value.trim().toLowerCase();
+        const filtered = options.filter(o => {
+          if (!q) return true;
+          return String(o.value).toLowerCase().includes(q)
+            || String(o.label || '').toLowerCase().includes(q)
+            || String(o.sub || '').toLowerCase().includes(q);
+        });
+        const customRaw = input.value.trim();
+        const showCustom = Boolean(customRaw) && !options.some(o => o.value === customRaw) && !selected.includes(customRaw);
+
+        const headHtml = `
+          <div class="ms-drop-head">
+            <span>${single ? '单选模式' : `已选 ${selected.length} / ${options.length} 项`}</span>
+            ${!single ? `
+              <span style="display:flex;gap:8px">
+                ${filtered.length ? '<a href="#" data-ms-all style="color:var(--accent);text-decoration:none">全选当前</a>' : ''}
+                ${selected.length ? '<a href="#" data-ms-clear style="color:var(--muted);text-decoration:none">清空</a>' : ''}
+              </span>
+            ` : ''}
+          </div>
+        `;
+        const customHtml = showCustom ? `
+          <div class="ms-opt" data-ms-custom="${esc(customRaw)}">
+            <span>＋ 添加「${esc(customRaw)}」</span>
+            <span class="ms-opt-sub">回车确认</span>
+          </div>
+        ` : '';
+        const listHtml = filtered.length ? filtered.map(o => {
+          const isSel = selected.includes(o.value);
+          return `
+            <div class="ms-opt ${isSel ? 'active' : ''}" data-ms-val="${esc(o.value)}">
+              <span>${esc(o.label || o.value)}</span>
+              <span style="display:flex;align-items:center;gap:8px">
+                ${o.sub ? `<span class="ms-opt-sub">${esc(o.sub)}</span>` : ''}
+                <span style="width:14px;text-align:center">${isSel ? '✓' : ''}</span>
+              </span>
+            </div>
+          `;
+        }).join('') : (!showCustom ? '<div class="muted" style="padding:10px;font-size:12px">无匹配可选项（可直接输入名称回车添加）</div>' : '');
+
+        drop.innerHTML = headHtml + customHtml + listHtml;
+        const allBtn = drop.querySelector('[data-ms-all]');
+        if (allBtn) {
+          allBtn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            filtered.forEach(o => { if (!selected.includes(o.value)) selected.push(o.value); });
+            renderChips();
+            renderDrop();
+          };
+        }
+        const clearBtn = drop.querySelector('[data-ms-clear]');
+        if (clearBtn) {
+          clearBtn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            selected = [];
+            renderChips();
+            renderDrop();
+          };
+        }
+        const customEl = drop.querySelector('[data-ms-custom]');
+        if (customEl) {
+          customEl.onclick = (e) => {
+            e.stopPropagation();
+            addVal(customEl.dataset.msCustom);
+          };
+        }
+        drop.querySelectorAll('[data-ms-val]').forEach(el => {
+          el.onclick = (e) => {
+            e.stopPropagation();
+            toggleVal(el.dataset.msVal);
+          };
+        });
+      };
+
+      box.onclick = (e) => {
+        if (disabled || e.target.closest('.ms-chip-x')) return;
+        input.focus();
+        setOpen(!isOpen || input.value.trim() !== '');
+      };
+      input.onfocus = () => { if (!disabled) setOpen(true); };
+      input.oninput = () => { if (!isOpen) setOpen(true); else renderDrop(); };
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ',') {
+          e.preventDefault();
+          if (input.value.trim()) {
+            addVal(input.value);
+          } else if (isOpen) {
+            setOpen(false);
+          }
+        } else if (e.key === 'Backspace' && !input.value && selected.length) {
+          selected.pop();
+          renderChips();
+          if (isOpen) renderDrop();
+        } else if (e.key === 'Escape' && isOpen) {
+          e.stopPropagation();
+          setOpen(false);
+        }
+      };
+
+      const onDocClick = (e) => {
+        if (!document.body.contains(mountEl)) {
+          document.removeEventListener('click', onDocClick);
+          return;
+        }
+        if (!wrap.contains(e.target)) setOpen(false);
+      };
+      document.addEventListener('click', onDocClick);
+      renderChips();
+
+      return {
+        getValues: () => {
+          const extra = input.value.trim().split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+          const merged = [...selected];
+          extra.forEach(x => { if (!merged.includes(x)) merged.push(x); });
+          return single ? merged.slice(0, 1) : merged;
+        },
+        setValues: (arr) => {
+          selected = Array.from(new Set((arr || []).map(v => String(v || '').trim()).filter(Boolean)));
+          if (single && selected.length > 1) selected = [selected[0]];
+          input.value = '';
+          renderChips();
+          if (isOpen) renderDrop();
+        },
+        setOptions: (opts, newPh) => {
+          options = Array.isArray(opts) ? opts : [];
+          if (newPh !== undefined) placeholder = newPh;
+          renderChips();
+          if (isOpen) renderDrop();
+        },
+        setDisabled: (dis, newPh) => {
+          disabled = Boolean(dis);
+          if (newPh !== undefined) placeholder = newPh;
+          box.classList.toggle('disabled', disabled);
+          input.disabled = disabled;
+          if (disabled) {
+            selected = [];
+            input.value = '';
+            setOpen(false);
+          }
+          renderChips();
+        },
+        setSingle: (s) => {
+          single = Boolean(s);
+          if (single && selected.length > 1) {
+            selected = [selected[0]];
+            renderChips();
+          }
+          if (isOpen) renderDrop();
+        },
+        focus: () => { input.focus(); setOpen(true); },
+      };
+    }
+
     function renderPolicyTab() {
       const body = $('policyBody');
       const groups = (state.overview && Array.isArray(state.overview.availableGroups)) ? state.overview.availableGroups : [];
       const clients = (state.overview && Array.isArray(state.overview.clients)) ? state.overview.clients : [];
+      const groupCounts = new Map();
+      clients.forEach(c => {
+        if (c.group) groupCounts.set(c.group, (groupCounts.get(c.group) || 0) + 1);
+      });
+      const buildGroupOptions = (extraKeys = []) => {
+        const allG = Array.from(new Set([...groups, ...extraKeys])).filter(Boolean);
+        return allG.map(g => ({ value: g, label: g, sub: groupCounts.has(g) ? `${groupCounts.get(g)} 人` : '' }));
+      };
+      const clientOptions = clients.map(c => ({ value: c.email, label: c.email, sub: c.group ? `分组: ${c.group}` : '' }));
 
       if (state.policyTab === 'quota') {
         const cfg = state.policyConfig || { masterEnabled: true, enabled: true, defaultDailyQuotaBytes: 0, groupRules: [], clientRules: [], activePauses: [] };
@@ -2192,13 +2490,14 @@
           </div>
 
           <div class="policy-box">
-            <h4><span>2. 按分组批量设置每日限额（如 10 人组设 20 GB）</span></h4>
-            <div class="policy-row">
-              <input id="pGroupKey" list="pGroupDatalist" placeholder="选择或输入分组名..." style="min-width:170px;flex:1">
-              <datalist id="pGroupDatalist">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
-              <input id="pGroupGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)" style="width:120px">
-              <span class="muted" style="font-size:12px">GB/天</span>
-              <button class="sm primary" id="pSaveGroupBtn">保存分组规则</button>
+            <h4><span>2. 按分组批量设置每日限额（支持点击多选分组，如 10 人组设 20 GB）</span></h4>
+            <div class="policy-row" style="align-items:stretch">
+              <div id="pGroupSelectMount" style="flex:1;min-width:210px"></div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input id="pGroupGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)" style="width:110px">
+                <span class="muted" style="font-size:12px">GB/天</span>
+                <button class="sm primary" id="pSaveGroupBtn">保存分组规则</button>
+              </div>
             </div>
             <div class="policy-list">
               ${groupRules.length ? groupRules.map(r => `
@@ -2218,12 +2517,13 @@
 
           <div class="policy-box">
             <h4><span>3. 单个 / 批量客户端独立覆盖（优先级高于分组）</span></h4>
-            <div class="policy-row">
-              <input id="pClientKey" list="pClientDatalist" placeholder="输入客户端邮箱（多个用逗号分隔可批量设置）..." value="${esc(state.policyPrefillClient)}" style="min-width:220px;flex:1">
-              <datalist id="pClientDatalist">${clients.map(c => `<option value="${esc(c.email)}">`).join('')}</datalist>
-              <input id="pClientGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)" style="width:120px">
-              <span class="muted" style="font-size:12px">GB/天</span>
-              <button class="sm primary" id="pSaveClientBtn">保存客户端规则</button>
+            <div class="policy-row" style="align-items:stretch">
+              <div id="pClientSelectMount" style="flex:1;min-width:220px"></div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input id="pClientGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)" style="width:110px">
+                <span class="muted" style="font-size:12px">GB/天</span>
+                <button class="sm primary" id="pSaveClientBtn">保存客户端规则</button>
+              </div>
             </div>
             <div class="client-sub" style="margin-top:4px">提示：填入 <code>0</code> 表示该账号明确不限流（覆盖所在分组限制）；点右侧「恢复继承」则删掉覆盖规则。</div>
             <div class="policy-list">
@@ -2299,23 +2599,33 @@
           }
         };
 
+        const pGroupPicker = createTagSelect($('pGroupSelectMount'), {
+          options: buildGroupOptions(groupRules.map(r => r.scopeKey)),
+          placeholder: '点击下拉多选分组（也可输入分组名回车）...',
+        });
+        const pClientPicker = createTagSelect($('pClientSelectMount'), {
+          options: clientOptions,
+          selected: state.policyPrefillClient ? [state.policyPrefillClient] : [],
+          placeholder: '点击下拉多选客户端（支持搜索或回车添加）...',
+        });
+
         $('pSaveGroupBtn').onclick = async () => {
-          const key = $('pGroupKey').value.trim();
+          const keys = pGroupPicker.getValues();
           const bytes = parseGBToBytes($('pGroupGB').value);
-          if (!key) return showToast('请输入或选择分组名');
+          if (!keys.length) return showToast('请选择或输入至少一个分组名');
           if (bytes === null) return showToast('请输入有效的非负 GB 数值');
           const res = await apiFetch('./api/quota/rule', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ scopeType: 'group', scopeKey: key, limitBytes: bytes }),
+            body: JSON.stringify({ scopeType: 'group', scopeKeys: keys, limitBytes: bytes }),
           });
           await applyQuotaResp(res);
         };
 
         $('pSaveClientBtn').onclick = async () => {
-          const keys = $('pClientKey').value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+          const keys = pClientPicker.getValues();
           const bytes = parseGBToBytes($('pClientGB').value);
-          if (!keys.length) return showToast('请输入至少一个客户端邮箱');
+          if (!keys.length) return showToast('请选择或输入至少一个客户端邮箱');
           if (bytes === null) return showToast('请输入有效的非负 GB 数值');
           const res = await apiFetch('./api/quota/rule', {
             method: 'POST',
@@ -2329,11 +2639,11 @@
         body.querySelectorAll('[data-edit-qrule]').forEach(btn => {
           btn.onclick = () => {
             if (btn.dataset.editQrule === 'group') {
-              $('pGroupKey').value = btn.dataset.qkey;
+              pGroupPicker.setValues([btn.dataset.qkey]);
               $('pGroupGB').value = btn.dataset.qgb;
               $('pGroupGB').focus();
             } else {
-              $('pClientKey').value = btn.dataset.qkey;
+              pClientPicker.setValues([btn.dataset.qkey]);
               $('pClientGB').value = btn.dataset.qgb;
               $('pClientGB').focus();
             }
@@ -2474,15 +2784,13 @@ sub_filter_types text/html;`;
       body.innerHTML = `
         <div class="policy-box" id="noticeEditorBox">
           <h4><span>${editingNotice ? `1. 编辑订阅页通知 (#${editingNotice.id})` : '1. 新增订阅页通知（同对象支持多条）'}</span></h4>
-          <div class="policy-row" style="margin-bottom:8px">
+          <div class="policy-row" style="margin-bottom:8px;align-items:stretch">
             <select id="nScopeType">
-              <option value="group">👥 按分组发送（推荐）</option>
+              <option value="group">👥 按分组发送（支持多选）</option>
               <option value="global">🌐 全局所有用户</option>
-              <option value="client">👤 指定单个客户端</option>
+              <option value="client">👤 指定客户端（支持多选）</option>
             </select>
-            <input id="nScopeKey" list="nGroupDatalist" placeholder="填写分组名（如 neo）" style="min-width:180px;flex:1">
-            <datalist id="nGroupDatalist">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
-            <datalist id="nClientDatalist">${clients.map(c => `<option value="${esc(c.email)}">`).join('')}</datalist>
+            <div id="nTargetSelectMount" style="flex:1;min-width:210px"></div>
           </div>
           <div class="policy-row" style="margin-bottom:8px">
             <input id="nTitle" placeholder="通知标题（如：重要通知 / 节点更新）" style="flex:1;min-width:180px">
@@ -2577,33 +2885,39 @@ sub_filter_types text/html;`;
         renderPreview();
       };
 
-      const syncScopeInput = () => {
+      const noticeGroupOpts = buildGroupOptions(Array.from(groupMap.keys()));
+      const noticePicker = createTagSelect($('nTargetSelectMount'), {
+        options: noticeGroupOpts,
+        single: Boolean(editingNotice),
+        placeholder: '点击下拉多选分组（点 × 取消选中）...',
+      });
+      let lastScopeType = editingNotice ? editingNotice.scopeType : $('nScopeType').value;
+      const syncScopeInput = (resetSelection = false) => {
         const st = $('nScopeType').value;
-        const inp = $('nScopeKey');
+        if (resetSelection && st !== lastScopeType) {
+          noticePicker.setValues([]);
+        }
+        lastScopeType = st;
         if (st === 'global') {
-          inp.value = '';
-          inp.disabled = true;
-          inp.placeholder = '全局通知无需填写对象';
+          noticePicker.setDisabled(true, '全局通知无需选择对象（所有用户可见）');
         } else if (st === 'group') {
-          inp.disabled = false;
-          inp.setAttribute('list', 'nGroupDatalist');
-          inp.placeholder = '填写或选择分组名（如 neo）';
+          noticePicker.setDisabled(false);
+          noticePicker.setOptions(noticeGroupOpts, editingNotice ? '选择目标分组...' : '点击下拉多选分组（点 × 取消选中）...');
         } else {
-          inp.disabled = false;
-          inp.setAttribute('list', 'nClientDatalist');
-          inp.placeholder = '填写或选择客户端邮箱';
+          noticePicker.setDisabled(false);
+          noticePicker.setOptions(clientOptions, editingNotice ? '选择目标客户端...' : '点击下拉多选客户端（点 × 取消选中）...');
         }
       };
-      $('nScopeType').onchange = syncScopeInput;
+      $('nScopeType').onchange = () => syncScopeInput(true);
       if (editingNotice) {
         $('nScopeType').value = editingNotice.scopeType;
-        syncScopeInput();
-        $('nScopeKey').value = editingNotice.scopeKey || '';
+        syncScopeInput(false);
+        if (editingNotice.scopeKey) noticePicker.setValues([editingNotice.scopeKey]);
         $('nTitle').value = editingNotice.title || '';
         $('nContent').value = editingNotice.content || '';
         $('nEnabled').checked = Boolean(editingNotice.enabled);
       } else {
-        syncScopeInput();
+        syncScopeInput(false);
       }
 
       if ($('nCancelEditBtn')) {
@@ -2616,20 +2930,30 @@ sub_filter_types text/html;`;
       $('nSaveBtn').onclick = async () => {
         const id = Number(state.policyEditingNoticeId || 0);
         const scopeType = $('nScopeType').value;
-        const scopeKey = $('nScopeKey').value.trim();
+        const keys = noticePicker.getValues();
         const title = $('nTitle').value.trim();
         const content = $('nContent').value.trim();
         const enabled = $('nEnabled').checked;
-        if (scopeType !== 'global' && !scopeKey) return showToast('请填写分组名或客户端邮箱');
+        if (scopeType !== 'global' && !keys.length) return showToast('请至少选择一个分组或客户端');
         if (!content) return showToast('请填写通知正文');
         const res = await apiFetch('./api/notices/upsert', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id, scopeType, scopeKey, title, content, enabled, pinned: false }),
+          body: JSON.stringify({
+            id,
+            scopeType,
+            scopeKey: keys[0] || '',
+            scopeKeys: id > 0 ? undefined : keys,
+            title,
+            content,
+            enabled,
+            pinned: false,
+          }),
         });
         state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
         state.policyEditingNoticeId = 0;
-        showToast(id > 0 ? '通知修改已保存（排序保持不变）' : '新通知已添加');
+        const cnt = Number(res?.createdCount || keys.length || 1);
+        showToast(id > 0 ? '通知修改已保存（排序保持不变）' : (cnt > 1 ? `已批量向 ${cnt} 个目标添加通知` : '新通知已添加'));
         renderPolicyTab();
       };
 

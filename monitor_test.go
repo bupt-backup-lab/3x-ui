@@ -955,7 +955,26 @@ func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 		t.Fatalf("expected 3 notices after deleting one vip10 notice by id, got %+v", aliceAfter.Notices)
 	}
 
-	// Public sub-info for bob (in group "other") only gets the global notice, not vip10 or alice's client notice.
+	// Batch create notice for two groups at once via scopeKeys.
+	recBatch := postAuthed("/mon/api/notices/upsert", map[string]any{
+		"scopeType": "group",
+		"scopeKeys": []string{"vip10", "other"},
+		"title":     "批量双组通知",
+		"content":   "同时发给 vip10 和 other",
+		"enabled":   true,
+	})
+	var batchResp struct {
+		Notices      []SubNoticeRow `json:"notices"`
+		CreatedCount int            `json:"createdCount"`
+	}
+	if err := json.Unmarshal(recBatch.Body.Bytes(), &batchResp); err != nil {
+		t.Fatalf("decode batch notice resp: %v", err)
+	}
+	if batchResp.CreatedCount != 2 {
+		t.Fatalf("expected createdCount=2 for 2 groups, got %d", batchResp.CreatedCount)
+	}
+
+	// Public sub-info for bob (in group "other") gets global + other's batch notice, not vip10 or alice's client notice.
 	req2 := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-bob-2", nil)
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req2)
@@ -963,7 +982,7 @@ func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &bobInfo); err != nil {
 		t.Fatalf("decode bob sub-info: %v", err)
 	}
-	if !bobInfo.Found || len(bobInfo.Notices) != 1 || bobInfo.Notices[0].Title != "系统公告" {
+	if !bobInfo.Found || len(bobInfo.Notices) != 2 || bobInfo.Notices[0].Title != "系统公告" || bobInfo.Notices[1].Title != "批量双组通知" {
 		t.Fatalf("unexpected bob sub-info: %+v", bobInfo)
 	}
 

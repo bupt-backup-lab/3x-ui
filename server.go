@@ -589,13 +589,14 @@ func (s *Server) handleNoticeUpsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID        int64  `json:"id"`
-		ScopeType string `json:"scopeType"`
-		ScopeKey  string `json:"scopeKey"`
-		Title     string `json:"title"`
-		Content   string `json:"content"`
-		Enabled   *bool  `json:"enabled"`
-		Pinned    *bool  `json:"pinned"`
+		ID        int64    `json:"id"`
+		ScopeType string   `json:"scopeType"`
+		ScopeKey  string   `json:"scopeKey"`
+		ScopeKeys []string `json:"scopeKeys"`
+		Title     string   `json:"title"`
+		Content   string   `json:"content"`
+		Enabled   *bool    `json:"enabled"`
+		Pinned    *bool    `json:"pinned"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -609,16 +610,53 @@ func (s *Server) handleNoticeUpsert(w http.ResponseWriter, r *http.Request) {
 	if req.Pinned != nil {
 		pinned = *req.Pinned
 	}
-	if err := s.store.UpsertSubNotice(req.ID, req.ScopeType, req.ScopeKey, req.Title, req.Content, en, pinned); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
+
+	rawKeys := make([]string, 0, len(req.ScopeKeys)+1)
+	if strings.TrimSpace(req.ScopeKey) != "" {
+		rawKeys = append(rawKeys, req.ScopeKey)
 	}
+	rawKeys = append(rawKeys, req.ScopeKeys...)
+	seen := make(map[string]bool)
+	keys := make([]string, 0, len(rawKeys))
+	for _, k := range rawKeys {
+		trimmed := strings.TrimSpace(k)
+		if trimmed != "" && !seen[trimmed] {
+			seen[trimmed] = true
+			keys = append(keys, trimmed)
+		}
+	}
+
+	createdCount := 0
+	if req.ID > 0 || req.ScopeType == "global" {
+		singleKey := ""
+		if len(keys) > 0 {
+			singleKey = keys[0]
+		}
+		if err := s.store.UpsertSubNotice(req.ID, req.ScopeType, singleKey, req.Title, req.Content, en, pinned); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		createdCount = 1
+	} else {
+		if len(keys) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "scopeKey is required"})
+			return
+		}
+		for _, k := range keys {
+			if err := s.store.UpsertSubNotice(0, req.ScopeType, k, req.Title, req.Content, en, pinned); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			createdCount++
+		}
+	}
+
 	list, err := s.store.ListSubNotices()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"notices": list})
+	writeJSON(w, http.StatusOK, map[string]any{"notices": list, "createdCount": createdCount})
 }
 
 func (s *Server) handleNoticeReorder(w http.ResponseWriter, r *http.Request) {

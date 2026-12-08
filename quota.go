@@ -65,7 +65,6 @@ type PublicSubInfoResponse struct {
 	TodayDown          int64              `json:"todayDown"`
 	TodayBytes         int64              `json:"todayBytes"`
 	DailyLimitBytes    int64              `json:"dailyLimitBytes"`
-	DailyLimitSource   string             `json:"dailyLimitSource,omitempty"`
 	Enabled            bool               `json:"enabled"`
 	PausedByDailyQuota bool               `json:"pausedByDailyQuota"`
 	PausedDate         string             `json:"pausedDate,omitempty"`
@@ -497,7 +496,6 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 	resp.Found = true
 	qctx, _ := s.loadQuotaContext()
 	var maxLimit int64
-	var maxLimitSrc string
 	groupSet := make(map[string]bool)
 	emailSet := make(map[string]bool)
 	for _, r := range matched {
@@ -510,13 +508,11 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 			groupSet[r.group] = true
 		}
 		emailSet[r.email] = true
-		lim, src := qctx.Resolve(r.email, r.group)
+		lim, _ := qctx.Resolve(r.email, r.group)
 		if lim > maxLimit {
 			maxLimit = lim
-			maxLimitSrc = src
 		} else if lim > 0 && maxLimit == 0 {
 			maxLimit = lim
-			maxLimitSrc = src
 		}
 		if p, ok := qctx.Pauses[r.email]; ok && p.PausedDate == todayStr {
 			resp.PausedByDailyQuota = true
@@ -526,7 +522,6 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 	resp.TodayBytes = resp.TodayUp + resp.TodayDown
 	if qctx.Enabled {
 		resp.DailyLimitBytes = maxLimit
-		resp.DailyLimitSource = maxLimitSrc
 	}
 
 	notices, err := s.ListSubNotices()

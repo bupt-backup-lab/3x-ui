@@ -16,7 +16,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "v2.7.2"
+var Version = "v2.8.0"
 
 func main() {
 	cfg, err := loadConfig()
@@ -50,19 +50,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	var pollTrafficMu sync.Mutex
-	pollAndFlushTraffic := func(runCtx context.Context, forceFlush bool) (*MultiplierFlushResult, error) {
-		pollTrafficMu.Lock()
-		defer pollTrafficMu.Unlock()
-		snap := pollTrafficOnce(runCtx, cfg, client, store)
-		if snap == nil {
-			return &MultiplierFlushResult{Flushed: []string{}}, nil
-		}
-		reqCtx, cancel := context.WithTimeout(runCtx, 15*time.Second)
-		defer cancel()
-		return store.ReconcileMultipliers(reqCtx, time.Now(), cfg.TrafficMultiplierEnabled, snap, client, forceFlush)
-	}
-
 	var reconcileMu sync.Mutex
 	reconcileOnce := func(runCtx context.Context) (*ReconcileResult, error) {
 		reconcileMu.Lock()
@@ -72,14 +59,30 @@ func main() {
 		return store.ReconcileDailyQuotas(reqCtx, time.Now(), cfg.DailyQuotaEnabled, client)
 	}
 
-	// Seed IP cache before the first traffic sample for accurate single-IP attribution.
+	var pollTrafficMu sync.Mutex
+	pollAndFlushTraffic := func(runCtx context.Context, forceFlush bool) (*MultiplierFlushResult, error) {
+		pollTrafficMu.Lock()
+		defer pollTrafficMu.Unlock()
+		snap := pollTrafficOnce(runCtx, cfg, client, store)
+		if snap == nil {
+			return &MultiplierFlushResult{Flushed: []string{}}, nil
+		}
+		// Run daily quota enforcement immediately after sampling so over-limit clients are paused without waiting on multiplier writeback.
+		if !forceFlush {
+			if _, err := reconcileOnce(runCtx); err != nil {
+				log.Printf("daily quota reconcile failed: %v", err)
+			}
+		}
+		reqCtx, cancel := context.WithTimeout(runCtx, 15*time.Second)
+		defer cancel()
+		return store.ReconcileMultipliers(reqCtx, time.Now(), cfg.TrafficMultiplierEnabled, snap, client, forceFlush)
+	}
+
+	// Seed IP & metadata caches before the first traffic sample for accurate single-IP attribution and group rule lookup.
 	pollIPsOnce(ctx, client, store)
+	pollMetaOnce(ctx, client, store)
 	if _, err := pollAndFlushTraffic(ctx, false); err != nil {
 		log.Printf("traffic multiplier reconcile failed: %v", err)
-	}
-	pollMetaOnce(ctx, client, store)
-	if _, err := reconcileOnce(ctx); err != nil {
-		log.Printf("daily quota reconcile failed: %v", err)
 	}
 	pollServerStatusOnce(ctx, client, store)
 	pollLogOnce(cfg, store)
@@ -98,9 +101,6 @@ func main() {
 			case <-t.C:
 				if _, err := pollAndFlushTraffic(ctx, false); err != nil {
 					log.Printf("traffic multiplier reconcile failed: %v", err)
-				}
-				if _, err := reconcileOnce(ctx); err != nil {
-					log.Printf("daily quota reconcile failed: %v", err)
 				}
 				pollServerStatusOnce(ctx, client, store)
 			}

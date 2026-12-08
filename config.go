@@ -33,6 +33,7 @@ type Config struct {
 	DailyQuotaEnabled        bool
 	DefaultDailyQuotaB       int64 // -1 if env not specified
 	TrafficMultiplierEnabled bool
+	SubInfoCooldownSeconds   int
 	Location                 *time.Location
 }
 
@@ -55,7 +56,7 @@ func loadConfig() (*Config, error) {
 		DBPath:              envOrDefault("MONITOR_DB_PATH", "./monitor.db"),
 		LogFile:             strings.TrimSpace(os.Getenv("MONITOR_LOG_FILE")),
 		AccessLogPath:       strings.TrimSpace(os.Getenv("XRAY_ACCESS_LOG")),
-		TrafficInterval:     envDuration("TRAFFIC_INTERVAL", 15*time.Second),
+		TrafficInterval:     envDuration("TRAFFIC_INTERVAL", 5*time.Second),
 		IPInterval:          envDuration("IP_INTERVAL", 60*time.Second),
 		MetaInterval:        envDuration("META_INTERVAL", 60*time.Second),
 		LogInterval:         envDuration("LOG_INTERVAL", 3*time.Second),
@@ -65,6 +66,7 @@ func loadConfig() (*Config, error) {
 		DailyQuotaEnabled:        envBool("DAILY_QUOTA_ENABLED", true),
 		DefaultDailyQuotaB:       defaultDailyB,
 		TrafficMultiplierEnabled: envBool("TRAFFIC_MULTIPLIER_ENABLED", true),
+		SubInfoCooldownSeconds:   envInt("SUB_INFO_COOLDOWN_SECONDS", 10),
 	}
 
 	flag.BoolVar(&cfg.ShowVersion, "version", false, "Print version and exit")
@@ -86,6 +88,7 @@ func loadConfig() (*Config, error) {
 	flag.IntVar(&cfg.DomainRetentionDays, "domain-retention-days", cfg.DomainRetentionDays, "Days to retain domain history (0 keeps forever)")
 	flag.BoolVar(&cfg.DailyQuotaEnabled, "daily-quota", cfg.DailyQuotaEnabled, "Enable daily quota auto-disable and midnight re-enable")
 	flag.BoolVar(&cfg.TrafficMultiplierEnabled, "traffic-multiplier", cfg.TrafficMultiplierEnabled, "Enable dynamic traffic multiplier writeback")
+	flag.IntVar(&cfg.SubInfoCooldownSeconds, "sub-info-cooldown-seconds", cfg.SubInfoCooldownSeconds, "Public sub-info endpoint per-visitor cooldown in seconds (0 disables)")
 	flag.Parse()
 
 	if cfg.ShowVersion {

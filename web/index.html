@@ -662,13 +662,13 @@
       <div class="brand">
         <span class="brand-dot" id="liveDot"></span>
         <h1>3x-ui 流量与行为监控</h1>
-        <span class="sub-tag" id="verTag">v2.7.2 策略监控版</span>
+        <span class="sub-tag" id="verTag">v2.8.0 策略监控版</span>
       </div>
       <div class="toolbar">
         <select id="dateSelect" title="选择统计日期"></select>
         <button id="policyBtn" class="primary" title="管理每日流量限额、流量倍率与订阅页分组公告">🛡 策略 / 倍率 / 公告</button>
-        <button id="refreshBtn" title="仅向 xui-monitor 监控后台拉取最新已汇总的统计与状态（包含今日流量、历史总计、真实vs倍率账本、CPU/网速、在用IP；不会重扫历史日志）。注：xui-monitor 后台服务自身每 15 秒会自动采集一次 3x-ui 数据。">↻ 刷新</button>
-        <button id="autoBtn" class="ghost" title="开启后网页每隔 15 秒自动向 xui-monitor 后台拉取最新展示数据（切到后台标签页自动暂停；关闭仅暂停网页自动刷新，不影响 xui-monitor 后台每 15 秒持续采集与执行限额/倍率）">⏱ 自动: 开</button>
+        <button id="refreshBtn" title="仅向 xui-monitor 监控后台拉取最新已汇总的统计与状态（包含今日流量、历史总计、真实vs倍率账本、CPU/网速、在用IP；不会重扫历史日志）。注：xui-monitor 后台服务默认每 5 秒会自动采集一次 3x-ui 数据。">↻ 刷新</button>
+        <button id="autoBtn" class="ghost" title="开启后网页每隔 15 秒自动向 xui-monitor 后台拉取最新展示数据（切到后台标签页自动暂停；关闭仅暂停网页自动刷新，不影响 xui-monitor 后台持续采集与执行限额/倍率）">⏱ 自动: 开</button>
         <button id="themeBtn" class="ghost" title="切换亮色/暗色主题">🌙 主题</button>
         <button id="logoutBtn" class="ghost" style="display:none">退出</button>
       </div>
@@ -1388,21 +1388,25 @@
 
     function dailyLimitBlock(c) {
       const today = (c.todayUp || 0) + (c.todayDown || 0);
+      const billed = Math.max(today, (c.todayBilledUp || 0) + (c.todayBilledDown || 0));
+      const linked = !state.overview || state.overview.dailyQuotaIncludeMultiplier !== false;
+      const quotaUsed = linked ? billed : today;
       const lim = Number(c.dailyLimitBytes || 0);
       const srcLabel = c.dailyLimitSource === 'client' ? '单独' : c.dailyLimitSource === 'group' ? '组' : c.dailyLimitSource === 'default' ? '默认' : '';
       if (!lim || lim <= 0) {
         return `
           <div><strong>${fmtBytes(today)}</strong></div>
           <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span></div>
+          ${linked && billed > today ? `<div class="client-sub muted">折算日用量: ${fmtBytes(billed)}</div>` : ''}
           ${c.dailyLimitSource === 'client' ? '<div class="client-sub"><span class="badge muted">日限: 不限(单独)</span></div>' : ''}
         `;
       }
-      const pct = Math.min(100, Math.round((today / lim) * 100));
+      const pct = Math.min(100, Math.round((quotaUsed / lim) * 100));
       const cls = pct >= 100 ? 'err' : pct >= 80 ? 'warn' : '';
       return `
-        <div><strong>${fmtBytes(today)}</strong> <span class="muted">/ ${fmtBytes(lim)} (${pct}%)</span>${srcLabel ? ` <span class="badge muted" style="font-size:10.5px">${srcLabel}</span>` : ''}</div>
+        <div><strong>${fmtBytes(quotaUsed)}</strong> <span class="muted">/ ${fmtBytes(lim)} (${pct}%)</span>${srcLabel ? ` <span class="badge muted" style="font-size:10.5px">${srcLabel}</span>` : ''}</div>
         <div class="quota-bar"><div class="quota-fill ${cls}" style="width:${pct}%"></div></div>
-        <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span></div>
+        <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span>${linked && billed > today ? ` · 真实 ${fmtBytes(today)}` : ''}</div>
       `;
     }
 
@@ -2810,7 +2814,18 @@
       const clientOptions = clients.map(c => ({ value: c.email, label: c.email, sub: c.group ? `分组: ${c.group}` : '' }));
 
       if (state.policyTab === 'quota') {
-        const cfg = state.policyConfig || { masterEnabled: true, enabled: true, defaultDailyQuotaBytes: 0, groupRules: [], clientRules: [], activePauses: [] };
+        const cfg = state.policyConfig || {
+          masterEnabled: true,
+          enabled: false,
+          includeMultiplier: true,
+          showDailyOnSub: false,
+          defaultDailyQuotaBytes: 0,
+          groupRules: [],
+          clientRules: [],
+          activePauses: [],
+        };
+        const includeMult = cfg.includeMultiplier !== false;
+        const showOnSub = cfg.showDailyOnSub === true;
         const groupRules = Array.isArray(cfg.groupRules) ? cfg.groupRules : [];
         const clientRules = Array.isArray(cfg.clientRules) ? cfg.clientRules : [];
         const pauses = Array.isArray(cfg.activePauses) ? cfg.activePauses : [];
@@ -2838,12 +2853,24 @@
           <div class="policy-box">
             <h4>
               <span class="step-title"><span class="step-num">1</span><span>日限额总开关 &amp; 全局默认</span></span>
-              <button class="sm" id="pReconcileBtn" title="立即按当前今日真实流量对比第 2 步规则，调用 3x-ui 接口停用超额账号或恢复未超额的昨日暂停账号">↻ 立即检查执行</button>
+              <button class="sm" id="pReconcileBtn" title="立即按当前今日流量（若开启倍率联动则按折算后流量）对比第 2 步规则，调用 3x-ui 接口停用超额账号或恢复未超额的昨日暂停账号">↻ 立即检查执行</button>
             </h4>
             <div class="policy-row">
               <label style="display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;font-weight:600">
                 <input type="checkbox" id="pQuotaEnabled" ${cfg.enabled ? 'checked' : ''} style="width:auto">
                 <span>启用每日限额自动停用 &amp; 次日 00:00 自动恢复</span>
+              </label>
+            </div>
+            <div class="policy-row" style="margin-top:4px">
+              <label style="display:flex;align-items:flex-start;gap:7px;font-size:12.5px;cursor:pointer" title="开启后：例如设置日限额 1 GB + 2x 倍率，用户真实跑满 500 MB 即折算为 1 GB 并自动停用（后台仍保留 100% 真实流量，绝不追溯改倍前的旧流量）。">
+                <input type="checkbox" id="pQuotaIncludeMult" ${includeMult ? 'checked' : ''} style="width:auto;margin-top:2px">
+                <span><b>与流量倍率联动（推荐开启）</b>：每日限额按「真实增量 × 倍率」折算扣减（如 2x 下真跑 500 MB 即算满 1 GB）</span>
+              </label>
+            </div>
+            <div class="policy-row" style="margin-top:4px">
+              <label style="display:flex;align-items:flex-start;gap:7px;font-size:12.5px;cursor:pointer" title="默认关闭且不建议开启。开启后，客户端在 3x-ui 订阅页面会看到「今日流量限额」进度条；关闭仅隐藏订阅页卡片，后台日限额与 0 点恢复照常运行，订阅公告也不受影响。">
+                <input type="checkbox" id="pQuotaShowOnSub" ${showOnSub ? 'checked' : ''} style="width:auto;margin-top:2px">
+                <span>在订阅页面向用户展示今日限额进度与停用提示 <span class="badge warn" style="font-size:10.5px">默认关闭 · 不建议开启</span></span>
               </label>
             </div>
             <div class="policy-grid">
@@ -2961,13 +2988,26 @@
           const bytes = parseGBToBytes($('pDefaultGB').value);
           if (bytes === null) return showToast('请输入有效的非负 GB 数值');
           const nextEnabled = $('pQuotaEnabled').checked;
+          const nextIncludeMult = $('pQuotaIncludeMult').checked;
+          const nextShowOnSub = $('pQuotaShowOnSub').checked;
           if (cfg.enabled && !nextEnabled) {
             if (!window.confirm('确定要停用「每日流量限额」自动控制吗？\n停用后，新超额的客户端将不会再被自动暂停。')) return;
+          }
+          if (!showOnSub && nextShowOnSub) {
+            if (!window.confirm('订阅页面「日限额展示」默认关闭且不建议开启。\n开启后用户可在订阅页看到每日限额进度，容易反复刷新对比单 MB 或对倍率产生疑问；关闭仅隐藏卡片，不影响后台日限额。\n\n确定仍要开启展示吗？')) {
+              $('pQuotaShowOnSub').checked = false;
+              return;
+            }
           }
           const res = await apiFetch('./api/quota/settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: nextEnabled, defaultDailyQuotaBytes: bytes }),
+            body: JSON.stringify({
+              enabled: nextEnabled,
+              includeMultiplier: nextIncludeMult,
+              showDailyOnSub: nextShowOnSub,
+              defaultDailyQuotaBytes: bytes,
+            }),
           });
           await applyQuotaResp(res);
         };
@@ -3425,8 +3465,11 @@
       const internalTargetBase = `http://127.0.0.1:8090${basePath}`;
 
       const nginxSnippetStealth =
-`# ★ 方案一（强烈推荐 · 零暴露）：3x-ui 订阅站同源精确双路径反代
+`# ★ 方案一（强烈推荐 · 零暴露 + 防刷限流）：3x-ui 订阅站同源精确双路径反代
 # 效果：用户浏览器/F12 只看到订阅站自己的 /_sub_notice.js 与 /_sub_notice_info，完全隐藏监控域名与真实后台路径！
+#
+# 0) 【可选防刷限流 · 放在 nginx.conf http { ... } 块中】：每 IP 对订阅页每 10s 限 1 次（burst 容许初次加载），防高频 F5 与攻击：
+# limit_req_zone $binary_remote_addr zone=sub_limit:10m rate=6r/m;
 #
 # 1) 加在 3x-ui 站点 HTTPS server { ... } 块内（若 xui-monitor 监听的不是 8090，请同步修改端口）：
 location = /_sub_notice.js {
@@ -3435,12 +3478,18 @@ location = /_sub_notice.js {
     proxy_set_header Host $host;
 }
 location = /_sub_notice_info {
+    # limit_req zone=sub_limit burst=3 nodelay;
+    # limit_req_status 429;
     proxy_pass ${internalTargetBase}/api/public/sub-info;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 
-# 2) 加在反代 3x-ui 订阅路径的 location 块内（完成后 nginx -t && nginx -s reload）：
+# 2) 加在反代 3x-ui 订阅路径的 location 块内（若开启防刷可一并加 limit_req，完成后 nginx -t && nginx -s reload）：
+# limit_req zone=sub_limit burst=4 nodelay;
+# limit_req_status 429;
 proxy_set_header Accept-Encoding "";
 sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"><${'/' + 'script'}></head>';
 sub_filter_once on;`;

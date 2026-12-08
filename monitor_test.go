@@ -876,8 +876,23 @@ func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 	if err := json.Unmarshal(rawAliceJSON, &aliceInfo); err != nil {
 		t.Fatalf("decode alice sub-info: %v", err)
 	}
-	if !aliceInfo.Found || aliceInfo.TodayBytes != 500 || aliceInfo.DailyLimitBytes != 2000 || len(aliceInfo.Notices) != 4 {
-		t.Fatalf("unexpected alice sub-info: %+v", aliceInfo)
+	// Daily quota display on subscription page is OFF by default.
+	if !aliceInfo.Found || aliceInfo.TodayBytes != 0 || aliceInfo.DailyLimitBytes != 0 || aliceInfo.PausedByDailyQuota || len(aliceInfo.Notices) != 4 {
+		t.Fatalf("expected daily quota hidden by default on public sub-info, got: %+v", aliceInfo)
+	}
+
+	// Explicitly enabling showDailyOnSub surfaces daily usage & limit on public sub-info.
+	showSubTrue := true
+	_ = store.SetQuotaSettings(nil, nil, nil, &showSubTrue)
+	reqShow := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-1", nil)
+	recShow := httptest.NewRecorder()
+	handler.ServeHTTP(recShow, reqShow)
+	var aliceShown PublicSubInfoResponse
+	if err := json.Unmarshal(recShow.Body.Bytes(), &aliceShown); err != nil {
+		t.Fatalf("decode shown sub-info: %v", err)
+	}
+	if aliceShown.TodayBytes != 500 || aliceShown.DailyLimitBytes != 2000 {
+		t.Fatalf("unexpected shown alice sub-info: %+v", aliceShown)
 	}
 	// Global comes first, followed by group notices in creation/sortOrder, followed by client notice.
 	if aliceInfo.Notices[0].Title != "系统公告" || aliceInfo.Notices[1].Title != "VIP10 通知" || aliceInfo.Notices[2].Title != "VIP10 维护公告" || aliceInfo.Notices[3].Title != "个人专属通知" {
@@ -1312,5 +1327,145 @@ func TestCoalesceDuplicateClientEmailsAndDiagnostics(t *testing.T) {
 	}
 	if mCfg.FlushStepBytes != 5*1024*1024 || mCfg.IdleFlushSeconds != 15 {
 		t.Fatalf("expected default step=5MB idle=15s, got step=%d idle=%d", mCfg.FlushStepBytes, mCfg.IdleFlushSeconds)
+	}
+}
+
+func TestDailyQuotaMultiplierLinkageAndCrossMidnight(t *testing.T) {
+	store := openTestStore(t)
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, store.loc)
+
+	_ = store.ApplyTrafficSnapshot(t0, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u2x", Enable: true, Up: 0, Down: 0, Total: 100000},
+		},
+	}, 60, nil)
+	_ = store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "u2x", SubID: "sub-u2x", Group: "g2x", Enable: true},
+	})
+
+	enTrue := true
+	_ = store.SetMultiplierSettings(&enTrue, nil, nil, nil, nil, nil)
+	_ = store.UpsertMultiplierRule("client", "u2x", 2.0, 0, 0)
+	_ = store.SetQuotaSettings(&enTrue, nil)
+	_ = store.UpsertQuotaRule("client", "u2x", 1000)
+
+	// 200 up + 300 down = 500 real bytes -> at 2.0x multiplier, billed daily usage = 1000 >= 1000 limit!
+	t1 := t0.Add(5 * time.Second)
+	_ = store.ApplyTrafficSnapshot(t1, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u2x", Enable: true, Up: 200, Down: 300, Total: 100000},
+		},
+	}, 60, nil)
+
+	panel := &mockPanelClient{}
+	rec, err := store.ReconcileDailyQuotas(context.Background(), t1, true, panel)
+	if err != nil {
+		t.Fatalf("ReconcileDailyQuotas linked: %v", err)
+	}
+	if len(rec.Disabled) != 1 || rec.Disabled[0] != "u2x" {
+		t.Fatalf("expected u2x disabled at 500 real bytes under 2x linkage, got %+v", rec)
+	}
+
+	// Dashboard TodayUp/TodayDown must remain 100% real (500), while TodayBilledUp+Down == 1000.
+	ov, err := store.GetOverview("2026-12-09", 30)
+	if err != nil {
+		t.Fatalf("GetOverview: %v", err)
+	}
+	if ov.TodayUp != 200 || ov.TodayDown != 300 || !ov.DailyQuotaIncludeMultiplier || ov.DailyQuotaShowOnSub {
+		t.Fatalf("unexpected overview real totals/flags: %+v", ov)
+	}
+	if len(ov.Clients) != 1 || (ov.Clients[0].TodayBilledUp+ov.Clients[0].TodayBilledDown) != 1000 {
+		t.Fatalf("unexpected billed daily totals: %+v", ov.Clients)
+	}
+
+	// When includeMultiplier is toggled false, 500 real < 1000 limit re-enables u2x.
+	incFalse := false
+	_ = store.SetQuotaSettings(nil, nil, &incFalse, nil)
+	recUnlink, err := store.ReconcileDailyQuotas(context.Background(), t1.Add(5*time.Second), true, panel)
+	if err != nil || len(recUnlink.Reenabled) != 1 || recUnlink.Reenabled[0] != "u2x" {
+		t.Fatalf("expected u2x reenabled when unlinked (500 < 1000), got %+v, err=%v", recUnlink, err)
+	}
+
+	// Re-enable linkage -> disabled again; next day midnight re-enables even with pending multiplier flush.
+	incTrue := true
+	_ = store.SetQuotaSettings(nil, nil, &incTrue, nil)
+	recRelink, err := store.ReconcileDailyQuotas(context.Background(), t1.Add(10*time.Second), true, panel)
+	if err != nil || len(recRelink.Disabled) != 1 {
+		t.Fatalf("expected u2x disabled again when re-linked, got %+v, err=%v", recRelink, err)
+	}
+	nextDay := time.Date(2026, 12, 10, 0, 0, 2, 0, store.loc)
+	recMid, err := store.ReconcileDailyQuotas(context.Background(), nextDay, true, panel)
+	if err != nil || len(recMid.Reenabled) != 1 || recMid.Reenabled[0] != "u2x" {
+		t.Fatalf("expected u2x reenabled next midnight, got %+v, err=%v", recMid, err)
+	}
+}
+
+func TestPublicSubInfoRateLimit(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Now().In(store.loc)
+	_ = store.ApplyTrafficSnapshot(now, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{{Email: "alice", Enable: true, Up: 100, Down: 200}},
+	}, 60, nil)
+	_ = store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "alice", SubID: "sub-alice-rl", Group: "vip", Enable: true},
+	})
+
+	cfg := &Config{
+		BasePath:               "/mon",
+		BucketSeconds:          60,
+		DailyQuotaEnabled:      true,
+		SubInfoCooldownSeconds: 10,
+		Location:               store.loc,
+	}
+	handler := NewServer(cfg, store).Handler()
+
+	// First request from 1.2.3.4 succeeds and advertises cooldownSeconds.
+	r1 := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-rl", nil)
+	r1.Header.Set("X-Real-IP", "1.2.3.4")
+	w1 := httptest.NewRecorder()
+	handler.ServeHTTP(w1, r1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first public sub-info failed: %d %s", w1.Code, w1.Body.String())
+	}
+	var p1 PublicSubInfoResponse
+	_ = json.Unmarshal(w1.Body.Bytes(), &p1)
+	if p1.CooldownSeconds != 10 {
+		t.Fatalf("expected cooldownSeconds=10, got %d", p1.CooldownSeconds)
+	}
+
+	// Second immediate request from same IP & subId returns 429 with Retry-After.
+	r2 := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-rl", nil)
+	r2.Header.Set("X-Real-IP", "1.2.3.4")
+	w2 := httptest.NewRecorder()
+	handler.ServeHTTP(w2, r2)
+	if w2.Code != http.StatusTooManyRequests || w2.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 + Retry-After on rapid repeat, got code=%d headers=%v", w2.Code, w2.Header())
+	}
+
+	// Different IP is still allowed.
+	r3 := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-rl", nil)
+	r3.Header.Set("X-Real-IP", "5.6.7.8")
+	w3 := httptest.NewRecorder()
+	handler.ServeHTTP(w3, r3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("different IP should succeed, got %d", w3.Code)
+	}
+
+	// Scanning >12 distinct subIds from one IP within cooldown triggers 429 burst block.
+	for i := 0; i < 12; i++ {
+		rs := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=scan-"+string(rune('a'+i)), nil)
+		rs.Header.Set("X-Real-IP", "9.9.9.9")
+		ws := httptest.NewRecorder()
+		handler.ServeHTTP(ws, rs)
+		if ws.Code != http.StatusOK {
+			t.Fatalf("burst slot %d failed unexpectedly: %d", i, ws.Code)
+		}
+	}
+	rb := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=scan-extra", nil)
+	rb.Header.Set("X-Real-IP", "9.9.9.9")
+	wb := httptest.NewRecorder()
+	handler.ServeHTTP(wb, rb)
+	if wb.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 13th scan request from same IP, got %d", wb.Code)
 	}
 }

@@ -35,6 +35,8 @@ type DailyQuotaPauseRow struct {
 type QuotaConfigResponse struct {
 	MasterEnabled          bool                 `json:"masterEnabled"`
 	Enabled                bool                 `json:"enabled"`
+	IncludeMultiplier      bool                 `json:"includeMultiplier"`
+	ShowDailyOnSub         bool                 `json:"showDailyOnSub"`
 	DefaultDailyQuotaBytes int64                `json:"defaultDailyQuotaBytes"`
 	LastReconcileAt        int64                `json:"lastReconcileAt,omitempty"`
 	LastReconcileError     string               `json:"lastReconcileError,omitempty"`
@@ -74,11 +76,14 @@ type PublicSubInfoResponse struct {
 	PausedDate         string             `json:"pausedDate,omitempty"`
 	ResetAt            int64              `json:"resetAt"`
 	Timezone           string             `json:"timezone"`
+	CooldownSeconds    int                `json:"cooldownSeconds,omitempty"`
 	Notices            []PublicNoticeItem `json:"notices"`
 }
 
 type QuotaContext struct {
 	Enabled           bool
+	IncludeMultiplier bool
+	ShowDailyOnSub    bool
 	DefaultLimitBytes int64
 	GroupRules        map[string]int64
 	ClientRules       map[string]int64
@@ -133,13 +138,15 @@ func (s *Store) SeedDailyQuotaDefaults(defaultBytes int64) error {
 
 func (s *Store) loadQuotaContext() (*QuotaContext, error) {
 	qctx := &QuotaContext{
-		Enabled:     false,
-		GroupRules:  make(map[string]int64),
-		ClientRules: make(map[string]int64),
-		Pauses:      make(map[string]DailyQuotaPauseRow),
+		Enabled:           false,
+		IncludeMultiplier: true,
+		ShowDailyOnSub:    false,
+		GroupRules:        make(map[string]int64),
+		ClientRules:       make(map[string]int64),
+		Pauses:            make(map[string]DailyQuotaPauseRow),
 	}
 
-	sRows, err := s.db.Query(`SELECT key, value FROM monitor_settings WHERE key IN ('daily_quota_enabled', 'default_daily_quota_bytes')`)
+	sRows, err := s.db.Query(`SELECT key, value FROM monitor_settings WHERE key IN ('daily_quota_enabled', 'default_daily_quota_bytes', 'quota_include_multiplier', 'quota_show_on_sub')`)
 	if err != nil {
 		return qctx, err
 	}
@@ -149,6 +156,10 @@ func (s *Store) loadQuotaContext() (*QuotaContext, error) {
 			switch k {
 			case "daily_quota_enabled":
 				qctx.Enabled = v == "1" || strings.EqualFold(v, "true")
+			case "quota_include_multiplier":
+				qctx.IncludeMultiplier = !(v == "0" || strings.EqualFold(v, "false"))
+			case "quota_show_on_sub":
+				qctx.ShowDailyOnSub = v == "1" || strings.EqualFold(v, "true")
 			case "default_daily_quota_bytes":
 				if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
 					qctx.DefaultLimitBytes = n
@@ -201,6 +212,8 @@ func (s *Store) GetQuotaConfig(masterEnabled bool) (*QuotaConfigResponse, error)
 	resp := &QuotaConfigResponse{
 		MasterEnabled:          masterEnabled,
 		Enabled:                qctx.Enabled,
+		IncludeMultiplier:      qctx.IncludeMultiplier,
+		ShowDailyOnSub:         qctx.ShowDailyOnSub,
 		DefaultDailyQuotaBytes: qctx.DefaultLimitBytes,
 		GroupRules:             []QuotaRule{},
 		ClientRules:            []QuotaRule{},
@@ -240,7 +253,7 @@ func (s *Store) GetQuotaConfig(masterEnabled bool) (*QuotaConfigResponse, error)
 	return resp, nil
 }
 
-func (s *Store) SetQuotaSettings(enabled *bool, defaultLimitBytes *int64) error {
+func (s *Store) SetQuotaSettings(enabled *bool, defaultLimitBytes *int64, extraFlags ...*bool) error {
 	now := time.Now().Unix()
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -270,6 +283,24 @@ func (s *Store) SetQuotaSettings(enabled *bool, defaultLimitBytes *int64) error 
 			lb = 0
 		}
 		if _, err := stmt.Exec("default_daily_quota_bytes", strconv.FormatInt(lb, 10), now); err != nil {
+			return err
+		}
+	}
+	if len(extraFlags) >= 1 && extraFlags[0] != nil {
+		val := "0"
+		if *extraFlags[0] {
+			val = "1"
+		}
+		if _, err := stmt.Exec("quota_include_multiplier", val, now); err != nil {
+			return err
+		}
+	}
+	if len(extraFlags) >= 2 && extraFlags[1] != nil {
+		val := "0"
+		if *extraFlags[1] {
+			val = "1"
+		}
+		if _, err := stmt.Exec("quota_show_on_sub", val, now); err != nil {
 			return err
 		}
 	}
@@ -521,7 +552,11 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 	}
 
 	rows, err := s.db.Query(`
-		SELECT t.email, t.client_group, t.enabled, COALESCE(d.up, 0), COALESCE(d.down, 0)
+		SELECT
+			t.email, t.client_group, t.enabled,
+			COALESCE(d.up, 0), COALESCE(d.down, 0),
+			MAX(COALESCE(d.billed_up, 0), COALESCE(d.up, 0)),
+			MAX(COALESCE(d.billed_down, 0), COALESCE(d.down, 0))
 		FROM client_totals t
 		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?
 		WHERE t.sub_id = ?
@@ -530,17 +565,19 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 		return nil, err
 	}
 	type subClientRow struct {
-		email     string
-		group     string
-		enabled   bool
-		todayUp   int64
-		todayDown int64
+		email      string
+		group      string
+		enabled    bool
+		todayUp    int64
+		todayDown  int64
+		billedUp   int64
+		billedDown int64
 	}
 	var matched []subClientRow
 	for rows.Next() {
 		var r subClientRow
 		var en int
-		if err := rows.Scan(&r.email, &r.group, &en, &r.todayUp, &r.todayDown); err != nil {
+		if err := rows.Scan(&r.email, &r.group, &en, &r.todayUp, &r.todayDown, &r.billedUp, &r.billedDown); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -562,8 +599,6 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 	groupSet := make(map[string]bool)
 	emailSet := make(map[string]bool)
 	for _, r := range matched {
-		resp.TodayUp += r.todayUp
-		resp.TodayDown += r.todayDown
 		if r.enabled {
 			resp.Enabled = true
 		}
@@ -571,20 +606,33 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 			groupSet[r.group] = true
 		}
 		emailSet[r.email] = true
-		lim, _ := qctx.Resolve(r.email, r.group)
-		if lim > maxLimit {
-			maxLimit = lim
-		} else if lim > 0 && maxLimit == 0 {
-			maxLimit = lim
-		}
-		if p, ok := qctx.Pauses[r.email]; ok && p.PausedDate == todayStr {
-			resp.PausedByDailyQuota = true
-			resp.PausedDate = p.PausedDate
+		if qctx.ShowDailyOnSub {
+			if qctx.IncludeMultiplier {
+				resp.TodayUp += r.billedUp
+				resp.TodayDown += r.billedDown
+			} else {
+				resp.TodayUp += r.todayUp
+				resp.TodayDown += r.todayDown
+			}
+			lim, _ := qctx.Resolve(r.email, r.group)
+			if lim > maxLimit {
+				maxLimit = lim
+			} else if lim > 0 && maxLimit == 0 {
+				maxLimit = lim
+			}
+			if qctx.Enabled {
+				if p, ok := qctx.Pauses[r.email]; ok && p.PausedDate == todayStr {
+					resp.PausedByDailyQuota = true
+					resp.PausedDate = p.PausedDate
+				}
+			}
 		}
 	}
-	resp.TodayBytes = resp.TodayUp + resp.TodayDown
-	if qctx.Enabled {
-		resp.DailyLimitBytes = maxLimit
+	if qctx.ShowDailyOnSub {
+		resp.TodayBytes = resp.TodayUp + resp.TodayDown
+		if qctx.Enabled {
+			resp.DailyLimitBytes = maxLimit
+		}
 	}
 
 	notices, err := s.ListSubNotices()
@@ -754,7 +802,10 @@ func (s *Store) ReconcileDailyQuotas(ctx context.Context, now time.Time, masterE
 		todayUsed int64
 	}
 	qRows, err := s.db.Query(`
-		SELECT t.email, t.client_group, t.enabled, COALESCE(d.up, 0) + COALESCE(d.down, 0)
+		SELECT
+			t.email, t.client_group, t.enabled,
+			COALESCE(d.up, 0) + COALESCE(d.down, 0),
+			MAX(COALESCE(d.billed_up, 0), COALESCE(d.up, 0)) + MAX(COALESCE(d.billed_down, 0), COALESCE(d.down, 0))
 		FROM client_totals t
 		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?`, todayStr)
 	if err != nil {
@@ -764,11 +815,17 @@ func (s *Store) ReconcileDailyQuotas(ctx context.Context, now time.Time, masterE
 	for qRows.Next() {
 		var r clientDailyRow
 		var en int
-		if err := qRows.Scan(&r.email, &r.group, &en, &r.todayUsed); err != nil {
+		var rawUsed, billedUsed int64
+		if err := qRows.Scan(&r.email, &r.group, &en, &rawUsed, &billedUsed); err != nil {
 			_ = qRows.Close()
 			return res, err
 		}
 		r.enabled = en != 0
+		if qctx.IncludeMultiplier {
+			r.todayUsed = billedUsed
+		} else {
+			r.todayUsed = rawUsed
+		}
 		clients[r.email] = r
 	}
 	if err := qRows.Err(); err != nil {

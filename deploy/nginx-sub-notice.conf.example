@@ -9,6 +9,10 @@
 #   客户端在网页源码 / F12 Network 中只能看到 /_sub_notice.js 和 /_sub_notice_info，
 #   完全不会暴露你的 xui-monitor 域名、端口与随机后台路径！
 #
+# 步骤 0（可选防刷限流 · 放在 nginx.conf 的 http { ... } 块中）：
+#   限制单个 IP 访问订阅页 / 信息接口的频率（如每 10 秒 1 次，burst 容许初次打开并发，防高频点击与 CC 攻击）：
+#   limit_req_zone $binary_remote_addr zone=sub_limit:10m rate=6r/m;
+#
 # 步骤 1：在 3x-ui 订阅站的 HTTPS server { ... } 块中加入以下两个精确 "=" location
 #         （将 /你的MONITOR_BASE_PATH 替换为 monitor.env 中的 MONITOR_BASE_PATH；如无前缀则去掉这段）：
 # ==================================================================
@@ -19,12 +23,20 @@ location = /_sub_notice.js {
 }
 
 location = /_sub_notice_info {
+    # 如需 Nginx 层硬限流防刷，可取消下面两行注释：
+    # limit_req zone=sub_limit burst=3 nodelay;
+    # limit_req_status 429;
     proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/api/public/sub-info;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 
-# 步骤 2：在反代 3x-ui 订阅路径（如 location ~ ^/(sub|json|clash)/ 或自定义路径）中加入以下 3 行：
+# 步骤 2：在反代 3x-ui 订阅路径（如 location ~ ^/(sub|json|clash)/ 或自定义路径）中加入以下行：
+# （若需对订阅页自身也防高频刷新/攻击，可取消下面两行 limit_req 注释）：
+# limit_req zone=sub_limit burst=4 nodelay;
+# limit_req_status 429;
 proxy_set_header Accept-Encoding "";
 sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"></script></head>';
 sub_filter_once on;

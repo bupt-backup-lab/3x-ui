@@ -475,8 +475,56 @@
   const subId = resolveSubId();
   if (!subId) return;
   const apiUrl = resolveApiUrl();
+  const cacheKey = `xms_sub_cache_${subId}`;
+
+  const readCache = () => {
+    try {
+      const raw = sessionStorage.getItem(cacheKey);
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (!obj || typeof obj.savedAt !== 'number' || !obj.data) return null;
+      return obj;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeCache = (data, cooldownSec) => {
+    try {
+      sessionStorage.setItem(
+        cacheKey,
+        JSON.stringify({
+          savedAt: Date.now(),
+          cooldownMs: Math.max(0, Number(cooldownSec ?? 10)) * 1000,
+          data,
+        })
+      );
+    } catch {}
+  };
+
+  const cached = readCache();
+  if (cached && cached.cooldownMs > 0 && Date.now() - cached.savedAt < cached.cooldownMs) {
+    renderBox(cached.data);
+    return;
+  }
+
   fetch(`${apiUrl}?subId=${encodeURIComponent(subId)}`, { credentials: 'omit' })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((data) => renderBox(data))
-    .catch(() => {});
+    .then(async (r) => {
+      if (r.status === 429) {
+        if (cached && cached.data) {
+          renderBox(cached.data);
+        }
+        return null;
+      }
+      if (!r.ok) return null;
+      return r.json();
+    })
+    .then((data) => {
+      if (!data) return;
+      writeCache(data, data.cooldownSeconds);
+      renderBox(data);
+    })
+    .catch(() => {
+      if (cached && cached.data) renderBox(cached.data);
+    });
 })();

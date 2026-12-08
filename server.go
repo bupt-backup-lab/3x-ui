@@ -8,9 +8,12 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,12 +25,107 @@ var embeddedSubWidgetJS []byte
 
 const authCookieName = "xui_monitor_auth"
 
+type subRateLimiter struct {
+	mu          sync.Mutex
+	lastKeyReq  map[string]time.Time
+	ipWindowReq map[string][]time.Time
+}
+
+func newSubRateLimiter() *subRateLimiter {
+	return &subRateLimiter{
+		lastKeyReq:  make(map[string]time.Time),
+		ipWindowReq: make(map[string][]time.Time),
+	}
+}
+
+func (l *subRateLimiter) allow(ip, subID string, cooldown time.Duration, now time.Time) (bool, int) {
+	if l == nil || cooldown <= 0 {
+		return true, 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if len(l.lastKeyReq) > 2048 {
+		cutoff := now.Add(-cooldown * 2)
+		for k, ts := range l.lastKeyReq {
+			if ts.Before(cutoff) {
+				delete(l.lastKeyReq, k)
+			}
+		}
+		if len(l.lastKeyReq) > 4096 {
+			l.lastKeyReq = make(map[string]time.Time)
+		}
+	}
+	if len(l.ipWindowReq) > 2048 {
+		cutoff := now.Add(-cooldown * 2)
+		for k, list := range l.ipWindowReq {
+			if len(list) == 0 || list[len(list)-1].Before(cutoff) {
+				delete(l.ipWindowReq, k)
+			}
+		}
+		if len(l.ipWindowReq) > 4096 {
+			l.ipWindowReq = make(map[string][]time.Time)
+		}
+	}
+
+	// Guard against subId enumeration from one IP.
+	cutoff := now.Add(-cooldown)
+	recent := l.ipWindowReq[ip][:0]
+	for _, ts := range l.ipWindowReq[ip] {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	if len(recent) >= 12 {
+		retryAfter := int(math.Ceil(cooldown.Sub(now.Sub(recent[0])).Seconds()))
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		l.ipWindowReq[ip] = recent
+		return false, retryAfter
+	}
+
+	key := ip + "|" + subID
+	if prev, ok := l.lastKeyReq[key]; ok {
+		elapsed := now.Sub(prev)
+		if elapsed < cooldown {
+			retryAfter := int(math.Ceil((cooldown - elapsed).Seconds()))
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			l.ipWindowReq[ip] = recent
+			return false, retryAfter
+		}
+	}
+
+	l.lastKeyReq[key] = now
+	l.ipWindowReq[ip] = append(recent, now)
+	return true, 0
+}
+
+func extractRequestIP(r *http.Request) string {
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		return realIP
+	}
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); fwd != "" {
+		first, _, _ := strings.Cut(fwd, ",")
+		if first = strings.TrimSpace(first); first != "" {
+			return first
+		}
+	}
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr)); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
 // Server serves the embedded single-page Web UI and monitoring/quota APIs.
 type Server struct {
 	cfg               *Config
 	store             *Store
 	reconcileFn       func(context.Context) (*ReconcileResult, error)
 	multiplierFlushFn func(context.Context, bool) (*MultiplierFlushResult, error)
+	subLimiter        *subRateLimiter
 }
 
 func NewServer(cfg *Config, store *Store, reconcileFn ...func(context.Context) (*ReconcileResult, error)) *Server {
@@ -35,7 +133,7 @@ func NewServer(cfg *Config, store *Store, reconcileFn ...func(context.Context) (
 	if len(reconcileFn) > 0 {
 		fn = reconcileFn[0]
 	}
-	return &Server{cfg: cfg, store: store, reconcileFn: fn}
+	return &Server{cfg: cfg, store: store, reconcileFn: fn, subLimiter: newSubRateLimiter()}
 }
 
 func (s *Server) WithMultiplierFlush(fn func(context.Context, bool) (*MultiplierFlushResult, error)) *Server {
@@ -205,11 +303,26 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	subID := strings.TrimSpace(r.URL.Query().Get("subId"))
+	if s.cfg.SubInfoCooldownSeconds > 0 {
+		ip := extractRequestIP(r)
+		cooldown := time.Duration(s.cfg.SubInfoCooldownSeconds) * time.Second
+		if ok, retryAfter := s.subLimiter.allow(ip, subID, cooldown, time.Now()); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"error":           "rate_limited",
+				"message":         "访问过于频繁，请稍后再试",
+				"retryAfter":      retryAfter,
+				"cooldownSeconds": s.cfg.SubInfoCooldownSeconds,
+			})
+			return
+		}
+	}
 	data, err := s.store.GetPublicSubInfo(subID, time.Now())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	data.CooldownSeconds = s.cfg.SubInfoCooldownSeconds
 	writeJSON(w, http.StatusOK, data)
 }
 
@@ -463,13 +576,15 @@ func (s *Server) handleQuotaSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Enabled                *bool  `json:"enabled"`
+		IncludeMultiplier      *bool  `json:"includeMultiplier"`
+		ShowDailyOnSub         *bool  `json:"showDailyOnSub"`
 		DefaultDailyQuotaBytes *int64 `json:"defaultDailyQuotaBytes"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	if err := s.store.SetQuotaSettings(req.Enabled, req.DefaultDailyQuotaBytes); err != nil {
+	if err := s.store.SetQuotaSettings(req.Enabled, req.DefaultDailyQuotaBytes, req.IncludeMultiplier, req.ShowDailyOnSub); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

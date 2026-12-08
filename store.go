@@ -98,8 +98,10 @@ type OverviewResponse struct {
 	ActiveIPList             []ActiveNodeIPEntry   `json:"activeIpList,omitempty"`
 	UniqueIPs                int                   `json:"uniqueIps"`
 	UniqueDomains            int                   `json:"uniqueDomains"`
-	DailyQuotaEnabled        bool                  `json:"dailyQuotaEnabled"`
-	DefaultDailyQuotaBytes   int64                 `json:"defaultDailyQuotaBytes"`
+	DailyQuotaEnabled           bool                  `json:"dailyQuotaEnabled"`
+	DailyQuotaIncludeMultiplier bool                  `json:"dailyQuotaIncludeMultiplier"`
+	DailyQuotaShowOnSub         bool                  `json:"dailyQuotaShowOnSub"`
+	DefaultDailyQuotaBytes      int64                 `json:"defaultDailyQuotaBytes"`
 	DailyQuotaPausedCount    int                   `json:"dailyQuotaPausedCount"`
 	TrafficMultiplierEnabled bool                  `json:"trafficMultiplierEnabled"`
 	AvailableDates           []string              `json:"availableDates"`
@@ -135,6 +137,8 @@ type ClientOverviewEntry struct {
 	ExpiryTime              int64   `json:"expiryTime"`
 	TodayUp                 int64   `json:"todayUp"`
 	TodayDown               int64   `json:"todayDown"`
+	TodayBilledUp           int64   `json:"todayBilledUp,omitempty"`
+	TodayBilledDown         int64   `json:"todayBilledDown,omitempty"`
 	TotalUp                 int64   `json:"totalUp"`
 	TotalDown               int64   `json:"totalDown"`
 	DailyLimitBytes         int64   `json:"dailyLimitBytes"`
@@ -153,6 +157,8 @@ type ClientBatchSummary struct {
 	Online             bool    `json:"online"`
 	TodayUp            int64   `json:"todayUp"`
 	TodayDown          int64   `json:"todayDown"`
+	TodayBilledUp      int64   `json:"todayBilledUp,omitempty"`
+	TodayBilledDown    int64   `json:"todayBilledDown,omitempty"`
 	TotalUp            int64   `json:"totalUp"`
 	TotalDown          int64   `json:"totalDown"`
 	CycleRealUp        int64   `json:"cycleRealUp"`
@@ -374,6 +380,8 @@ func (s *Store) migrate() error {
 			email TEXT NOT NULL,
 			up INTEGER NOT NULL DEFAULT 0,
 			down INTEGER NOT NULL DEFAULT 0,
+			billed_up INTEGER NOT NULL DEFAULT 0,
+			billed_down INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (date, email)
 		);`,
@@ -477,6 +485,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateSubNoticesV2(); err != nil {
 		return err
 	}
+	if err := s.migrateDailyTrafficBilled(); err != nil {
+		return err
+	}
 
 	// Backward-compatible schema upgrade for existing monitor.db files.
 	for _, alter := range []string{
@@ -501,6 +512,47 @@ func (s *Store) migrate() error {
 		}
 	}
 	return s.normalizeStoredIPv6()
+}
+
+func (s *Store) migrateDailyTrafficBilled() error {
+	rows, err := s.db.Query(`PRAGMA table_info(daily_traffic)`)
+	if err != nil {
+		return err
+	}
+	hasBilledUp := false
+	hasBilledDown := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil {
+			if name == "billed_up" {
+				hasBilledUp = true
+			} else if name == "billed_down" {
+				hasBilledDown = true
+			}
+		}
+	}
+	_ = rows.Close()
+
+	needBackfill := !hasBilledUp || !hasBilledDown
+	if !hasBilledUp {
+		if _, err := s.db.Exec(`ALTER TABLE daily_traffic ADD COLUMN billed_up INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return fmt.Errorf("alter daily_traffic add billed_up: %w", err)
+		}
+	}
+	if !hasBilledDown {
+		if _, err := s.db.Exec(`ALTER TABLE daily_traffic ADD COLUMN billed_down INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return fmt.Errorf("alter daily_traffic add billed_down: %w", err)
+		}
+	}
+	if needBackfill {
+		if _, err := s.db.Exec(`UPDATE daily_traffic SET billed_up = up, billed_down = down WHERE billed_up = 0 AND billed_down = 0 AND (up > 0 OR down > 0);`); err != nil {
+			return fmt.Errorf("backfill daily_traffic billed: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) normalizeStoredIPv6() error {
@@ -851,11 +903,13 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	}
 	defer stmtTotals.Close()
 
-	stmtDaily, err := tx.Prepare(`INSERT INTO daily_traffic (date, email, up, down, updated_at)
-		VALUES (?, ?, ?, ?, ?)
+	stmtDaily, err := tx.Prepare(`INSERT INTO daily_traffic (date, email, up, down, billed_up, billed_down, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(date, email) DO UPDATE SET
 			up=up+excluded.up,
 			down=down+excluded.down,
+			billed_up=billed_up+excluded.billed_up,
+			billed_down=billed_down+excluded.billed_down,
 			updated_at=excluded.updated_at`)
 	if err != nil {
 		return err
@@ -968,6 +1022,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		}
 		currCycleReal := mSt.CycleRealUp + mSt.CycleRealDown
 
+		var extraUp, extraDown int64
 		if deltaUp > 0 || deltaDown > 0 {
 			mSt.LastTrafficAt = unixSec
 			if multiplierMaster && mCtx != nil && mCtx.Enabled {
@@ -978,8 +1033,8 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 					frac := multiplierEligibleFraction(rule, prevCycleReal, currCycleReal, prevDaily, currDaily, deltaUp+deltaDown)
 					if frac > 0 {
 						factor := (rule.Multiplier - 1.0) * frac
-						extraUp := int64(math.Round(float64(deltaUp) * factor))
-						extraDown := int64(math.Round(float64(deltaDown) * factor))
+						extraUp = int64(math.Round(float64(deltaUp) * factor))
+						extraDown = int64(math.Round(float64(deltaDown) * factor))
 						if extraUp > 0 {
 							mSt.PendingUp += extraUp
 						}
@@ -1029,7 +1084,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		if deltaUp > 0 || deltaDown > 0 {
 			onlineMap[c.Email] = true
 			trafficDeltas[c.Email] = true
-			if _, err := stmtDaily.Exec(dateStr, c.Email, deltaUp, deltaDown, unixSec); err != nil {
+			if _, err := stmtDaily.Exec(dateStr, c.Email, deltaUp, deltaDown, deltaUp+extraUp, deltaDown+extraDown, unixSec); err != nil {
 				return err
 			}
 
@@ -1581,8 +1636,10 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		ActiveIPList:             activeList,
 		UniqueIPs:                uniqueIPs,
 		UniqueDomains:            uniqueDomains,
-		DailyQuotaEnabled:        quotaCtx.Enabled,
-		DefaultDailyQuotaBytes:   quotaCtx.DefaultLimitBytes,
+		DailyQuotaEnabled:           quotaCtx.Enabled,
+		DailyQuotaIncludeMultiplier: quotaCtx.IncludeMultiplier,
+		DailyQuotaShowOnSub:         quotaCtx.ShowDailyOnSub,
+		DefaultDailyQuotaBytes:      quotaCtx.DefaultLimitBytes,
 		TrafficMultiplierEnabled: mEnabled,
 		ServerStatus:             s.getServerStatus(),
 		AvailableGroups:          []string{},
@@ -1611,6 +1668,8 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 			t.expiry_time,
 			COALESCE(d.up, 0),
 			COALESCE(d.down, 0),
+			MAX(COALESCE(d.billed_up, 0), COALESCE(d.up, 0)),
+			MAX(COALESCE(d.billed_down, 0), COALESCE(d.down, 0)),
 			t.total_up,
 			t.total_down,
 			t.last_online
@@ -1632,6 +1691,7 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 			&item.CycleRealUp, &item.CycleRealDown, &item.CycleInjectedUp, &item.CycleInjectedDown,
 			&item.PendingMultiplierUp, &item.PendingMultiplierDown, &item.TotalInjectedUp, &item.TotalInjectedDown,
 			&item.QuotaTotal, &item.ExpiryTime, &item.TodayUp, &item.TodayDown,
+			&item.TodayBilledUp, &item.TodayBilledDown,
 			&item.TotalUp, &item.TotalDown, &item.LastOnline,
 		); err != nil {
 			return nil, err
@@ -1762,6 +1822,8 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 			t.client_group,
 			COALESCE(d.up, 0),
 			COALESCE(d.down, 0),
+			MAX(COALESCE(d.billed_up, 0), COALESCE(d.up, 0)),
+			MAX(COALESCE(d.billed_down, 0), COALESCE(d.down, 0)),
 			t.total_up,
 			t.total_down,
 			COALESCE(m.cycle_real_up, t.last_raw_up),
@@ -1781,7 +1843,9 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 		var item ClientBatchSummary
 		var grp string
 		if err := rows.Scan(
-			&item.Email, &grp, &item.TodayUp, &item.TodayDown, &item.TotalUp, &item.TotalDown,
+			&item.Email, &grp, &item.TodayUp, &item.TodayDown,
+			&item.TodayBilledUp, &item.TodayBilledDown,
+			&item.TotalUp, &item.TotalDown,
 			&item.CycleRealUp, &item.CycleRealDown, &item.CycleInjectedUp, &item.CycleInjectedDown,
 		); err != nil {
 			return nil, err

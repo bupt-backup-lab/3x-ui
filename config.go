@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 // Config holds runtime settings for xui-monitor.
 type Config struct {
+	ShowVersion         bool
 	ListenAddr          string
 	BasePath            string
 	AuthToken           string
@@ -23,14 +25,24 @@ type Config struct {
 	AccessLogPath       string
 	TrafficInterval     time.Duration
 	IPInterval          time.Duration
+	MetaInterval        time.Duration
 	LogInterval         time.Duration
 	BucketSeconds       int
 	SpeedRetentionDays  int
 	DomainRetentionDays int
+	DailyQuotaEnabled   bool
+	DefaultDailyQuotaB  int64 // -1 if env not specified
 	Location            *time.Location
 }
 
 func loadConfig() (*Config, error) {
+	defaultDailyB := int64(-1)
+	if raw := strings.TrimSpace(os.Getenv("DEFAULT_DAILY_QUOTA_GB")); raw != "" {
+		if gb, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(gb) && !math.IsInf(gb, 0) && gb >= 0 {
+			defaultDailyB = int64(math.Round(gb * 1024 * 1024 * 1024))
+		}
+	}
+
 	cfg := &Config{
 		ListenAddr:          envOrDefault("MONITOR_LISTEN", "127.0.0.1:8090"),
 		BasePath:            normalizeBasePath(os.Getenv("MONITOR_BASE_PATH")),
@@ -44,12 +56,16 @@ func loadConfig() (*Config, error) {
 		AccessLogPath:       strings.TrimSpace(os.Getenv("XRAY_ACCESS_LOG")),
 		TrafficInterval:     envDuration("TRAFFIC_INTERVAL", 15*time.Second),
 		IPInterval:          envDuration("IP_INTERVAL", 60*time.Second),
+		MetaInterval:        envDuration("META_INTERVAL", 60*time.Second),
 		LogInterval:         envDuration("LOG_INTERVAL", 3*time.Second),
 		BucketSeconds:       envInt("SPEED_BUCKET_SECONDS", 60),
 		SpeedRetentionDays:  envInt("SPEED_RETENTION_DAYS", 0),
 		DomainRetentionDays: envInt("DOMAIN_RETENTION_DAYS", 0),
+		DailyQuotaEnabled:   envBool("DAILY_QUOTA_ENABLED", true),
+		DefaultDailyQuotaB:  defaultDailyB,
 	}
 
+	flag.BoolVar(&cfg.ShowVersion, "version", false, "Print version and exit")
 	flag.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "HTTP listen address")
 	baseFlag := flag.String("base-path", cfg.BasePath, "URL base path for reverse proxy subpath")
 	flag.StringVar(&cfg.AuthToken, "password", cfg.AuthToken, "Access password / Bearer token")
@@ -61,11 +77,17 @@ func loadConfig() (*Config, error) {
 	flag.StringVar(&cfg.AccessLogPath, "access-log", cfg.AccessLogPath, "Xray access.log file path")
 	flag.DurationVar(&cfg.TrafficInterval, "traffic-interval", cfg.TrafficInterval, "Traffic snapshot poll interval")
 	flag.DurationVar(&cfg.IPInterval, "ip-interval", cfg.IPInterval, "Client IP poll interval")
+	flag.DurationVar(&cfg.MetaInterval, "meta-interval", cfg.MetaInterval, "Client metadata poll interval")
 	flag.DurationVar(&cfg.LogInterval, "log-interval", cfg.LogInterval, "Access log tail interval")
 	flag.IntVar(&cfg.BucketSeconds, "bucket-seconds", cfg.BucketSeconds, "Speed bucket duration in seconds")
 	flag.IntVar(&cfg.SpeedRetentionDays, "speed-retention-days", cfg.SpeedRetentionDays, "Days to retain speed buckets (0 keeps forever)")
 	flag.IntVar(&cfg.DomainRetentionDays, "domain-retention-days", cfg.DomainRetentionDays, "Days to retain domain history (0 keeps forever)")
+	flag.BoolVar(&cfg.DailyQuotaEnabled, "daily-quota", cfg.DailyQuotaEnabled, "Enable daily quota auto-disable and midnight re-enable")
 	flag.Parse()
+
+	if cfg.ShowVersion {
+		return cfg, nil
+	}
 
 	cfg.BasePath = normalizeBasePath(*baseFlag)
 	cfg.PanelURL = strings.TrimRight(strings.TrimSpace(cfg.PanelURL), "/")
@@ -95,6 +117,9 @@ func loadConfig() (*Config, error) {
 	}
 	if cfg.IPInterval < 10*time.Second {
 		cfg.IPInterval = 10 * time.Second
+	}
+	if cfg.MetaInterval < 15*time.Second {
+		cfg.MetaInterval = 15 * time.Second
 	}
 	if cfg.LogInterval < time.Second {
 		cfg.LogInterval = time.Second

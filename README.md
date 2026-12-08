@@ -1,13 +1,14 @@
-# xui-monitor — 3x-ui 轻量级流量与行为监控伴侣
+# xui-monitor — 3x-ui 轻量级流量监控、每日防滥用限额与分组公告伴侣
 
-`xui-monitor` 是一个面向容器化（Podman / Docker）或裸机部署的 `3x-ui` 的**纯只读**轻量级监控伴侣：
+`xui-monitor` 是一个面向容器化（Podman / Docker）或裸机部署的 `3x-ui` 轻量级监控与日限额控制伴侣：
 
-- **极低资源占用**：单 Go 静态二进制 + 嵌入式单页 Web UI + 纯 Go SQLite（`modernc.org/sqlite`，开启 WAL 模式），无 CGO、无需额外数据库容器，实测常驻内存约 ~13 MB、CPU < 0.1%。
+- **极低资源占用**：单 Go 静态二进制 + 嵌入式单页 Web UI + 纯 Go SQLite（`modernc.org/sqlite`，开启 WAL 模式），无 CGO、无需额外数据库容器，常驻内存约 ~13 MB、CPU < 0.1%。
 - **高精度与高性能采集**：内存状态缓存跳过空闲客户端无效写盘、4 MB 分块增量读取 `access.log` 防止大日志爆内存、覆盖索引加速总览查询、停机恢复自动摊平速率桶避免假尖峰。
-- **严格只读安全**：Web 监控面板仅通过只读 API 拉取 3x-ui 状态与历史，绝不修改或重置 3x-ui 面板上的任何流量和配置；公网暴露仅靠随机子路径 + 强密码保护。
-- **永久历史与 30 天快捷管理**：支持每日流量永久留存、速率分桶按需配置永久或 30 天保留（`SPEED_RETENTION_DAYS=30`）、每日峰值速率展示及完整文件日志追踪。
+- **双层流量防滥用（月配额原生 + 日配额守护）**：原生 `3x-ui` 负责月 100GB 配额与 20 号自动重置；`xui-monitor` 负责每日上限（如 20GB）超额自动停用与次日 00:00 自动恢复，支持在 Web UI 按分组批量修改或按单客户端覆盖调整，随时改随时生效。
+- **按分组/全局订阅通知 + 今日用量挂件**：支持在 Web UI 配置按分组、全局或单人订阅通知，通过可选的 Nginx `sub_filter` 挂件即可直接渲染在 `3x-ui` 订阅页面（含今日用量进度与日限暂停提示），不魔改 `3x-ui` 源码。
+- **按版本升级与回退**：支持指定 Release Tag 安装升级或回退任意历史版本，升级前自动备份旧二进制，配置文件与 SQLite 数据库全程无损保留。
 
-> 📖 **完整工作原理、准确性分析、资源开销与运维手册**：请参阅 [详细技术文档与升级指南 (`docs/GUIDE.md`)](docs/GUIDE.md)
+> 📖 **完整工作原理、月/日双层限额配置、订阅挂件接入、版本升级/回退手册**：请参阅 [详细技术文档与运维指南 (`docs/GUIDE.md`)](docs/GUIDE.md)
 
 ---
 
@@ -40,6 +41,7 @@
 
 ### 1. 生成 3x-ui API Token
 登录 3x-ui 后台 -> **面板设置 -> 面板 API（或 API Token）** -> 启用并生成一个 Token（对应后文的 `XUI_API_TOKEN`）。
+- 若需开启 **每日 20GB 自动停用与次日 0 点恢复**，请确保生成的 Token 具备 **Admin** 权限（如果只生成只读 `monitor` 权限 Token，请在 `monitor.env` 中设置 `DAILY_QUOTA_ENABLED=false`）。
 
 ### 2. 开启 Xray `access.log` 与域名嗅探（Sniffing）
 根据新版 `3x-ui` 源码中的 `resolveXrayLogPaths` 逻辑：**无论面板里填写什么路径，3x-ui 都会把 `log.access` 的文件名强制限定在容器内环境变量 `XUI_LOG_FOLDER` 指定的目录下（默认 `/var/log/x-ui/`）**。
@@ -68,50 +70,59 @@ services:
 
 ---
 
-## 部署方式一：使用一键安装 / 管理脚本（推荐）
+## 部署方式一：使用一键安装 / 管理脚本（推荐，以下均以 root 执行）
 
-仓库根目录提供了 [`install.sh`](install.sh)，支持一键安装、**无损升级（保留配置、SQLite 数据库与历史日志）**、卸载（默认保留数据，支持 `--purge` 彻底清理）及日志查看（默认指向 `bupt-backup-lab/3x-ui` 仓库 Release；如为自行 Fork 的仓库可加 `--repo 你的用户名/仓库名`）。
+仓库根目录提供了 [`install.sh`](install.sh)，支持一键安装、**按版本无损升级/回退（自动备份旧二进制，完整保留配置、SQLite 数据库与历史日志）**、卸载（默认保留数据，支持 `--purge` 彻底清理）及日志查看（默认指向 `bupt-backup-lab/3x-ui` 仓库 Release；如为自行 Fork 的仓库可加 `--repo 你的用户名/仓库名`）。
 
 ### 安装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | bash
 ```
 
 安装完成后编辑配置文件并重启生效：
 
 ```bash
-sudo nano /etc/xui-monitor/monitor.env
-sudo systemctl restart xui-monitor
+nano /etc/xui-monitor/monitor.env
+systemctl restart xui-monitor
 ```
 
-### 日常管理、无损升级、日志与卸载
+### 日常管理、按版本升级 / 回退、日志与卸载
 
-> 后续升级只需更新服务端二进制与浏览器油猴脚本两部分；原有配置 `/etc/xui-monitor/monitor.env`、SQLite 数据库与历史日志均完整保留，新版本启动时自动迁移表结构。详细步骤与回滚方案见 [docs/GUIDE.md](docs/GUIDE.md#7-后续升级完整指南服务端--油猴脚本)。
+> 升级或回退均完整保留 `/etc/xui-monitor/monitor.env`、SQLite 数据库与历史日志；`update` 时会自动将当前二进制备份到 `/usr/local/bin/xui-monitor.bak`。详细步骤见 [docs/GUIDE.md](docs/GUIDE.md#7-后续升级与按版本回退完整指南)。
 
 ```bash
-# 1. 服务端无损升级并重启（完整保留配置、SQLite 数据库与历史日志）
+# 1. 升级到最新版本并重启
 curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | \
-  sudo bash -s -- update
+  bash -s -- update
 
-# 2. 查看运行状态及数据库/日志大小
-sudo bash /path/to/install.sh status
+# 2. 升级或回退到指定 Release 版本标签（例如 monitor-v2.5.0 或 monitor-v2.4.0）
+curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | \
+  bash -s -- update --tag monitor-v2.5.0
 
-# 3. 查看完整实时日志（journald）
-sudo bash /path/to/install.sh logs
+# 3. 从本地自动备份秒级回退到上一版本
+install -m 0755 /usr/local/bin/xui-monitor.bak /usr/local/bin/xui-monitor && systemctl restart xui-monitor
 
-# 4. 查看持久化的文件日志 (/var/log/xui-monitor/monitor.log)
-sudo bash /path/to/install.sh logs --file
+# 4. 查看当前版本、运行状态及数据库/日志大小
+bash /path/to/install.sh status
+# 或直接查看版本号：
+xui-monitor -version
 
-# 5. 卸载服务与二进制（默认保留配置、数据库和完整日志，方便日后恢复）
-sudo bash /path/to/install.sh uninstall
+# 5. 查看完整实时日志（journald）
+bash /path/to/install.sh logs
 
-# 6. 彻底卸载（同时删除配置、SQLite 数据库及全部日志文件）
-sudo bash /path/to/install.sh uninstall --purge
+# 6. 查看持久化的文件日志 (/var/log/xui-monitor/monitor.log)
+bash /path/to/install.sh logs --file
+
+# 7. 卸载服务与二进制（默认保留配置、数据库和完整日志，方便日后恢复）
+bash /path/to/install.sh uninstall
+
+# 8. 彻底卸载（同时删除配置、SQLite 数据库及全部日志文件）
+bash /path/to/install.sh uninstall --purge
 ```
 
 > **提示（关于 30 天保留与油猴脚本升级）**：
-> - 如需只保留最近 30 天的每分钟速率数据（每日流量仍永久保留），在 `/etc/xui-monitor/monitor.env` 设置 `SPEED_RETENTION_DAYS=30` 后执行 `sudo systemctl restart xui-monitor`。
+> - 如需只保留最近 30 天的每分钟速率数据（每日流量仍永久保留），在 `/etc/xui-monitor/monitor.env` 设置 `SPEED_RETENTION_DAYS=30` 后执行 `systemctl restart xui-monitor`。
 > - 服务端升级后，请在浏览器 Violentmonkey 扩展中从 `https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/userscript/xui-monitor.user.js` 覆盖更新油猴脚本（已保存的监控地址、密码与本地备注不会丢失）。
 
 ---
@@ -126,17 +137,17 @@ sudo bash /path/to/install.sh uninstall --purge
 # 根据 CPU 架构选择 amd64 或 arm64
 ARCH="amd64"   # ARM64 服务器请改为 "arm64"
 REPO="bupt-backup-lab/3x-ui"
-TAG="xui-monitor-latest"
+TAG="xui-monitor-latest"   # 指定版本可改为如 monitor-v2.5.0
 
-sudo mkdir -p /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
-sudo chmod 750 /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
+mkdir -p /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
+chmod 750 /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
 
 cd /tmp
 curl -fLO "https://github.com/${REPO}/releases/download/${TAG}/xui-monitor-linux-${ARCH}"
 curl -fLO "https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
 grep " xui-monitor-linux-${ARCH}\$" SHA256SUMS.txt | sha256sum -c -
 
-sudo install -m 0755 "xui-monitor-linux-${ARCH}" /usr/local/bin/xui-monitor
+install -m 0755 "xui-monitor-linux-${ARCH}" /usr/local/bin/xui-monitor
 ```
 
 *(也可从 GitHub Actions Workflow Artifacts 下载，或在本机 Go 环境执行 `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o xui-monitor .` 后上传至 `/usr/local/bin/xui-monitor`。)*
@@ -144,10 +155,10 @@ sudo install -m 0755 "xui-monitor-linux-${ARCH}" /usr/local/bin/xui-monitor
 ### 2. 创建环境配置文件
 
 ```bash
-sudo curl -fsSL "https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/deploy/monitor.env.example" \
+curl -fsSL "https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/deploy/monitor.env.example" \
   -o /etc/xui-monitor/monitor.env
-sudo chmod 600 /etc/xui-monitor/monitor.env
-sudo nano /etc/xui-monitor/monitor.env
+chmod 600 /etc/xui-monitor/monitor.env
+nano /etc/xui-monitor/monitor.env
 ```
 
 务必修改其中的 `MONITOR_BASE_PATH`、`MONITOR_PASSWORD`、`XUI_PANEL_URL`、`XUI_API_TOKEN` 及 `XRAY_ACCESS_LOG`。确保保留：
@@ -157,12 +168,12 @@ sudo nano /etc/xui-monitor/monitor.env
 ### 3. 安装并启动 systemd 服务
 
 ```bash
-sudo curl -fsSL "https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/deploy/xui-monitor.service" \
+curl -fsSL "https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/deploy/xui-monitor.service" \
   -o /etc/systemd/system/xui-monitor.service
 
-sudo systemctl daemon-reload
-sudo systemctl enable --now xui-monitor
-sudo systemctl status xui-monitor --no-pager
+systemctl daemon-reload
+systemctl enable --now xui-monitor
+systemctl status xui-monitor --no-pager
 ```
 
 ### 4. 查看与备份完整日志 / 数据
@@ -170,46 +181,46 @@ sudo systemctl status xui-monitor --no-pager
 `xui-monitor` 同时保留两份日志来源：
 - **文件日志**：`/var/log/xui-monitor/monitor.log`（由程序以 `O_APPEND` 追加写入，包含完整启动信息、API/日志采集异常与启动自检提示）
   ```bash
-  sudo tail -n 200 -f /var/log/xui-monitor/monitor.log
+  tail -n 200 -f /var/log/xui-monitor/monitor.log
   ```
 - **systemd journald 日志**：
   ```bash
-  sudo journalctl -u xui-monitor -n 200 -f --no-pager
+  journalctl -u xui-monitor -n 200 -f --no-pager
   ```
 
 如需要完整备份历史数据与日志：
 ```bash
 # 使用 sqlite3 在线热备份（或在 stop 后直接复制 .db / -wal / -shm）
-sudo sqlite3 /var/lib/xui-monitor/monitor.db ".backup '/tmp/monitor-backup.db'"
+sqlite3 /var/lib/xui-monitor/monitor.db ".backup '/tmp/monitor-backup.db'"
 ```
 
-### 5. 手动升级
+### 5. 手动升级 / 回退
 
 ```bash
-# 下载新版二进制并校验后覆盖，再重启服务；配置与数据库原封不动保留
-sudo install -m 0755 /tmp/xui-monitor-linux-amd64 /usr/local/bin/xui-monitor
-sudo systemctl restart xui-monitor
+# 备份当前二进制
+cp -f /usr/local/bin/xui-monitor /usr/local/bin/xui-monitor.bak
+# 下载指定 TAG 的新版本或历史版本并校验后覆盖，再重启服务
+install -m 0755 /tmp/xui-monitor-linux-amd64 /usr/local/bin/xui-monitor
+systemctl restart xui-monitor
 ```
 
 ### 6. 手动卸载
 
 ```bash
-sudo systemctl stop xui-monitor
-sudo systemctl disable xui-monitor
-sudo rm -f /etc/systemd/system/xui-monitor.service /usr/local/bin/xui-monitor
-sudo systemctl daemon-reload
+systemctl stop xui-monitor
+systemctl disable xui-monitor
+rm -f /etc/systemd/system/xui-monitor.service /usr/local/bin/xui-monitor
+systemctl daemon-reload
 
 # 如果确认不再需要历史数据、配置和日志，再执行下面这一行彻底删除：
-# sudo rm -rf /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
+# rm -rf /etc/xui-monitor /var/lib/xui-monitor /var/log/xui-monitor
 ```
 
 ---
 
-## Nginx 反向代理子路径配置
+## Nginx 反向代理与订阅页通知挂件（可选）
 
-参考模板：[`deploy/nginx-subpath.conf.example`](deploy/nginx-subpath.conf.example)
-
-将以下规则添加到你现有的 HTTPS `server { ... }` 块中（位于 `location /` 之前），并保证子路径与 `/etc/xui-monitor/monitor.env` 中的 `MONITOR_BASE_PATH` 完全一致：
+1. **监控面板反代**：参考模板 [`deploy/nginx-subpath.conf.example`](deploy/nginx-subpath.conf.example)，添加到现有 HTTPS `server { ... }` 块中（位于 `location /` 之前），并保证子路径与 `MONITOR_BASE_PATH` 一致：
 
 ```nginx
 location = /your_secret_monitor_path {
@@ -228,9 +239,18 @@ location ^~ /your_secret_monitor_path/ {
 }
 ```
 
+2. **订阅页分组通知 + 今日用量挂件（按需随时启用）**：参考模板 [`deploy/nginx-sub-notice.conf.example`](deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅路径的 `location` 中添加以下 4 行即可在客户端订阅界面显示分组/全局通知、今日流量进度与日限暂停提示（不需要时注释掉即可撤销）：
+
+```nginx
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="/your_secret_monitor_path/sub-widget.js" data-api="/your_secret_monitor_path/api/public/sub-info"></script></head>';
+sub_filter_once on;
+sub_filter_types text/html;
+```
+
 重载 Nginx：
 ```bash
-sudo nginx -t && sudo systemctl reload nginx
+nginx -t && systemctl reload nginx
 ```
 
 ---
@@ -256,18 +276,21 @@ sudo nginx -t && sudo systemctl reload nginx
 | `MONITOR_PASSWORD` / `MONITOR_TOKEN` | `""` | 监控面板与 API 鉴权密码 |
 | `MONITOR_CORS_ORIGINS` | `""` | **通常留空即可**（仅非油猴 `GM_xmlhttpRequest` 且跨域调用的普通网页才需填 Origin，逗号分隔） |
 | `XUI_PANEL_URL` | **必填** | 3x-ui 面板访问地址（含自身根路径） |
-| `XUI_API_TOKEN` | **必填** | 3x-ui 后台生成的 API Token |
+| `XUI_API_TOKEN` | **必填** | 3x-ui 后台生成的 API Token（开启日限额启停需 Admin Token） |
 | `XUI_INSECURE_TLS` | `false` | 若 `XUI_PANEL_URL` 为自签名 HTTPS 则设为 `true` |
 | `XRAY_ACCESS_LOG` | `""` | 宿主机上的 Xray `access.log` 路径；留空则关闭域名采集 |
 | `MONITOR_DB_PATH` | `./monitor.db` | SQLite 数据库路径（生产建议 `/var/lib/xui-monitor/monitor.db`） |
 | `MONITOR_LOG_FILE` | `""` | 持久化日志文件路径（追加写入不截断；生产建议 `/var/log/xui-monitor/monitor.log`） |
 | `TRAFFIC_INTERVAL` | `15s` | 流量与服务器状态采集周期（最低 `5s`） |
 | `IP_INTERVAL` | `60s` | 在线客户端与 IP 归因轮询周期（最低 `10s`） |
+| `META_INTERVAL` | `60s` | 客户端分组、`subId` 与备注同步周期（最低 `15s`） |
 | `LOG_INTERVAL` | `3s` | Xray `access.log` 增量读取周期（最低 `1s`） |
 | `SPEED_BUCKET_SECONDS` | `60` | 速率曲线分桶秒数（最低 `5`） |
 | `SPEED_RETENTION_DAYS` | `0` | 速率分桶保留天数（`0` = 永久保留） |
 | `DOMAIN_RETENTION_DAYS` | `0` | 访问域名记录保留天数（`0` = 永久保留） |
-| `TZ` | 系统时区 | 日期边界与时间戳展示时区（如 `Asia/Shanghai`） |
+| `DAILY_QUOTA_ENABLED` | `true` | 是否启用每日流量上限自动停用与次日 0 点恢复 |
+| `DEFAULT_DAILY_QUOTA_GB` | `未设置` | 可选：首次启动时写入数据库的全局默认每日限额（GB，可在 Web UI 随时改） |
+| `TZ` | 系统时区 | 日期边界、0 点自动恢复与时间戳展示时区（如 `Asia/Shanghai`） |
 
 ---
 

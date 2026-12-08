@@ -647,3 +647,225 @@ func TestActiveIPTrackingAndSpeedDayBounds(t *testing.T) {
 		t.Fatalf("expected 24h DayStart/DayEnd bounds, got start=%d end=%d", sp.DayStart, sp.DayEnd)
 	}
 }
+
+type mockPanelClient struct {
+	disabledCalls [][]string
+	enabledCalls  [][]string
+}
+
+func (m *mockPanelClient) BulkDisable(_ context.Context, emails []string) (*BulkSetEnableResult, error) {
+	cp := append([]string(nil), emails...)
+	m.disabledCalls = append(m.disabledCalls, cp)
+	return &BulkSetEnableResult{Changed: len(cp)}, nil
+}
+
+func (m *mockPanelClient) BulkEnable(_ context.Context, emails []string) (*BulkSetEnableResult, error) {
+	cp := append([]string(nil), emails...)
+	m.enabledCalls = append(m.enabledCalls, cp)
+	return &BulkSetEnableResult{Changed: len(cp)}, nil
+}
+
+func TestDailyQuota_GroupAndClientOverrideAndMidnightReenable(t *testing.T) {
+	store := openTestStore(t)
+	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, store.loc)
+
+	// Seed 4 clients:
+	// - u1, u2 in "group10" (group limit = 1000 bytes)
+	// - vip in "group10" with client override = 0 (unlimited)
+	// - manual_off in "group10", already disabled manually by admin
+	err := store.ApplyTrafficSnapshot(t0, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u1", Enable: true, Up: 0, Down: 0, Total: 100000},
+			{Email: "u2", Enable: true, Up: 0, Down: 0, Total: 100000},
+			{Email: "vip", Enable: true, Up: 0, Down: 0, Total: 100000},
+			{Email: "manual_off", Enable: false, Up: 0, Down: 0, Total: 100000},
+		},
+	}, 60, nil)
+	if err != nil {
+		t.Fatalf("seed poll: %v", err)
+	}
+	if err := store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "u1", SubID: "sub-u1", Group: "group10", Enable: true},
+		{Email: "u2", SubID: "sub-u2", Group: "group10", Enable: true},
+		{Email: "vip", SubID: "sub-vip", Group: "group10", Enable: true},
+		{Email: "manual_off", SubID: "sub-man", Group: "group10", Enable: false},
+	}); err != nil {
+		t.Fatalf("UpsertClientMetadata: %v", err)
+	}
+
+	if err := store.UpsertQuotaRule("group", "group10", 1000); err != nil {
+		t.Fatalf("UpsertQuotaRule group: %v", err)
+	}
+	if err := store.UpsertQuotaRule("client", "vip", 0); err != nil {
+		t.Fatalf("UpsertQuotaRule client vip: %v", err)
+	}
+
+	// Simulate usage: u1=1200 (>=1000), u2=500 (<1000), vip=5000 (unlimited), manual_off=2000 (already disabled)
+	t1 := t0.Add(time.Minute)
+	if err := store.ApplyTrafficSnapshot(t1, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "u1", Enable: true, Up: 200, Down: 1000, Total: 100000},
+			{Email: "u2", Enable: true, Up: 100, Down: 400, Total: 100000},
+			{Email: "vip", Enable: true, Up: 1000, Down: 4000, Total: 100000},
+			{Email: "manual_off", Enable: false, Up: 1000, Down: 1000, Total: 100000},
+		},
+	}, 60, nil); err != nil {
+		t.Fatalf("usage poll: %v", err)
+	}
+
+	panel := &mockPanelClient{}
+	// By default daily quota enforcement is OFF until explicitly enabled.
+	recOff, err := store.ReconcileDailyQuotas(context.Background(), t1, true, panel)
+	if err != nil || len(recOff.Disabled) != 0 || len(panel.disabledCalls) != 0 {
+		t.Fatalf("expected daily quota disabled by default, got rec=%+v calls=%+v err=%v", recOff, panel.disabledCalls, err)
+	}
+
+	enTrue := true
+	if err := store.SetQuotaSettings(&enTrue, nil); err != nil {
+		t.Fatalf("SetQuotaSettings enable: %v", err)
+	}
+
+	rec1, err := store.ReconcileDailyQuotas(context.Background(), t1, true, panel)
+	if err != nil {
+		t.Fatalf("ReconcileDailyQuotas 1: %v", err)
+	}
+	if len(rec1.Disabled) != 1 || rec1.Disabled[0] != "u1" {
+		t.Fatalf("expected only u1 disabled, got %+v", rec1)
+	}
+	if len(panel.disabledCalls) != 1 || len(panel.disabledCalls[0]) != 1 || panel.disabledCalls[0][0] != "u1" {
+		t.Fatalf("unexpected BulkDisable calls: %+v", panel.disabledCalls)
+	}
+
+	// Next poll on same day shouldn't re-disable u1 again.
+	recDup, err := store.ReconcileDailyQuotas(context.Background(), t1.Add(15*time.Second), true, panel)
+	if err != nil || len(recDup.Disabled) != 0 {
+		t.Fatalf("expected no duplicate disable, got %+v, err=%v", recDup, err)
+	}
+
+	// Raising u1's client limit to 2000 same-day auto-reenables u1 immediately.
+	if err := store.UpsertQuotaRule("client", "u1", 2000); err != nil {
+		t.Fatalf("raise u1 limit: %v", err)
+	}
+	recRaise, err := store.ReconcileDailyQuotas(context.Background(), t1.Add(30*time.Second), true, panel)
+	if err != nil {
+		t.Fatalf("ReconcileDailyQuotas after raise: %v", err)
+	}
+	if len(recRaise.Reenabled) != 1 || recRaise.Reenabled[0] != "u1" {
+		t.Fatalf("expected u1 reenabled after raising limit, got %+v", recRaise)
+	}
+
+	// Delete u1 override -> back to 1000 group limit -> disabled again; then advance to midnight -> reenabled!
+	if err := store.DeleteQuotaRule("client", "u1"); err != nil {
+		t.Fatalf("DeleteQuotaRule: %v", err)
+	}
+	recBack, err := store.ReconcileDailyQuotas(context.Background(), t1.Add(45*time.Second), true, panel)
+	if err != nil || len(recBack.Disabled) != 1 || recBack.Disabled[0] != "u1" {
+		t.Fatalf("expected u1 disabled again after removing override, got %+v, err=%v", recBack, err)
+	}
+
+	nextDay := time.Date(2026, 12, 9, 0, 0, 2, 0, store.loc)
+	recMid, err := store.ReconcileDailyQuotas(context.Background(), nextDay, true, panel)
+	if err != nil {
+		t.Fatalf("ReconcileDailyQuotas midnight: %v", err)
+	}
+	if len(recMid.Reenabled) != 1 || recMid.Reenabled[0] != "u1" {
+		t.Fatalf("expected only u1 reenabled at midnight (not manual_off), got %+v", recMid)
+	}
+}
+
+func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, store.loc)
+
+	_ = store.ApplyTrafficSnapshot(now, &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "alice", Enable: true, Up: 0, Down: 0},
+			{Email: "bob", Enable: true, Up: 0, Down: 0},
+		},
+	}, 60, nil)
+	_ = store.ApplyTrafficSnapshot(now.Add(15*time.Second), &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "alice", Enable: true, Up: 100, Down: 400},
+			{Email: "bob", Enable: true, Up: 50, Down: 50},
+		},
+	}, 60, nil)
+	_ = store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "alice", SubID: "sub-alice-1", Group: "vip10", Enable: true},
+		{Email: "bob", SubID: "sub-bob-2", Group: "other", Enable: true},
+	})
+	enTrue := true
+	_ = store.SetQuotaSettings(&enTrue, nil)
+	_ = store.UpsertQuotaRule("group", "vip10", 2000)
+
+	cfg := &Config{
+		BasePath:          "/mon",
+		AuthToken:         "secret",
+		BucketSeconds:     60,
+		DailyQuotaEnabled: true,
+		Location:          store.loc,
+	}
+	handler := NewServer(cfg, store).Handler()
+
+	// Create a global notice and a vip10-only group notice via authenticated API.
+	postAuthed := func(path string, payload any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s failed: %d %s", path, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+
+	postAuthed("/mon/api/notices/upsert", map[string]any{
+		"scopeType": "global",
+		"title":     "系统公告",
+		"content":   "全站通知内容",
+		"enabled":   true,
+	})
+	postAuthed("/mon/api/notices/upsert", map[string]any{
+		"scopeType": "group",
+		"scopeKey":  "vip10",
+		"title":     "VIP10 通知",
+		"content":   "每月20号重置100GB",
+		"enabled":   true,
+	})
+
+	// Public sub-info for alice (no auth needed) returns both global + vip10 notice and daily quota.
+	req := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-1", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("public sub-info alice code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var aliceInfo PublicSubInfoResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &aliceInfo); err != nil {
+		t.Fatalf("decode alice sub-info: %v", err)
+	}
+	if !aliceInfo.Found || aliceInfo.TodayBytes != 500 || aliceInfo.DailyLimitBytes != 2000 || len(aliceInfo.Notices) != 2 {
+		t.Fatalf("unexpected alice sub-info: %+v", aliceInfo)
+	}
+
+	// Public sub-info for bob (in group "other") only gets the global notice, not vip10's.
+	req2 := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-bob-2", nil)
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, req2)
+	var bobInfo PublicSubInfoResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &bobInfo); err != nil {
+		t.Fatalf("decode bob sub-info: %v", err)
+	}
+	if !bobInfo.Found || len(bobInfo.Notices) != 1 || bobInfo.Notices[0].Scope != "global" {
+		t.Fatalf("unexpected bob sub-info: %+v", bobInfo)
+	}
+
+	// Public widget JS is served without auth.
+	reqW := httptest.NewRequest(http.MethodGet, "/mon/sub-widget.js", nil)
+	recW := httptest.NewRecorder()
+	handler.ServeHTTP(recW, reqW)
+	if recW.Code != http.StatusOK || !strings.Contains(recW.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf("unexpected widget response: code=%d ct=%q", recW.Code, recW.Header().Get("Content-Type"))
+	}
+}

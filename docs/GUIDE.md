@@ -1,6 +1,6 @@
 # xui-monitor 详细技术文档与升级指南
 
-本文档面向 `xui-monitor`（v2.3.0+）的日常运维、原理排查与后续无损升级，涵盖统计原理、准确性边界、自动标签规则、性能优化机制以及完整的升级/回滚步骤。
+本文档面向 `xui-monitor`（v2.5.0+）的日常运维、双层流量配额（月包 + 日限）、订阅页分组通知挂件、原理排查与按版本无损升级/回退（全部命令默认以 `root` 身份直接执行）。
 
 ---
 
@@ -12,31 +12,35 @@
 4. [域名自动识别与标签分类规则](#4-域名自动识别与标签分类规则)
 5. [30 天与长期历史数据保留策略](#5-30-天与长期历史数据保留策略)
 6. [CPU、内存与磁盘 I/O 开销说明](#6-cpu内存与磁盘-io-开销说明)
-7. [后续升级完整指南（服务端 + 油猴脚本）](#7-后续升级完整指南服务端--油猴脚本)
+7. [后续升级与按版本回退完整指南](#7-后续升级与按版本回退完整指南)
 8. [备份与版本回滚](#8-备份与版本回滚)
+9. [月 100GB + 日 20GB 双层限额配置指南](#9-月-100gb--日-20gb-双层限额配置指南)
+10. [按分组发订阅通知与 Nginx 挂件接入（按需启用）](#10-按分组发订阅通知与-nginx-挂件接入按需启用)
 
 ---
 
 ## 1. 架构与数据流总览
 
-`xui-monitor` 是一个纯只读的 Go 单二进制伴侣进程，与 3x-ui 面板解耦运行：
+`xui-monitor` 是一个轻量级 Go 单二进制伴侣进程，与 3x-ui 面板解耦运行：
 
 ```text
   3x-ui 面板 REST API                     Xray access.log
- (127.0.0.1 只读拉取)                    (宿主机挂载文件增量读取)
+ (127.0.0.1 轮询 + 启停)                 (宿主机挂载文件增量读取)
           │                                       │
           ├─ 每 15s: /trafficSnapshot              └─ 每 3s: TailAccessLogChunk (每次 4MB)
           ├─ 每 15s: /clients/onlines + /server/status
           ├─ 每 60s: /server/clientIps
-          └─ 每 5m:  /clients/list (分组/备注元数据)
+          ├─ 每 60s: /clients/list (分组/subId/备注元数据)
+          └─ 达日限 / 次日 00:00: /clients/bulkDisable & bulkEnable
           │                                       │
           ▼                                       ▼
-   ┌─────────────────────────────────────────────────────┐
-   │        xui-monitor (Go + modernc.org/sqlite WAL)    │
-   │  • 内存状态缓存（跳过未变化行的重复 SQLite 写入）      │
-   │  • 域名协议/标签分类 & IPv6 去括号规范化               │
-   │  • 嵌入式 Web UI (web/index.html) + 只读 JSON API    │
-   └─────────────────────────────────────────────────────┘
+   ┌──────────────────────────────────────────────────────────┐
+   │        xui-monitor (Go + modernc.org/sqlite WAL)         │
+   │  • 内存状态缓存（跳过未变化行的重复 SQLite 写入）           │
+   │  • 每日限额守护（按单人 > 分组 > 全局默认实时裁决）         │
+   │  • 分组/全局订阅通知 & /sub-widget.js 公开挂件接口         │
+   │  • 嵌入式 Web UI (web/index.html) + JSON API              │
+   └──────────────────────────────────────────────────────────┘
           ▲                                       ▲
           │ HTTP/Cookie                           │ GM_xmlhttpRequest / X-Monitor-Token
    独立监控 Web UI                        Violentmonkey 油猴脚本
@@ -139,88 +143,90 @@ v2.3.0 针对后台轮询、日志读取和油猴脚本做了一轮专项优化�
      - `GetOverview` / `GetBatchSummary` 使用新增的覆盖索引（`idx_domain_stats_email_domain`、`idx_domain_stats_domain`）配合脏标记缓存，避免每次前端刷新都全表扫描 `daily_domain_stats`。
 2. **独立 Web UI（`web/index.html`）**：
    - 切到浏览器后台标签页时自动暂停 15s 定时刷新，切回前台时立即补刷一次。
-3. **油猴脚本（`userscript/xui-monitor.user.js`）**：
+3. **油猴脚本（`userscript/xui-monitor.user.js` v2.5.0）**：
    - **请求风暴消除**：连接了 `xui-monitor` 后，打开或刷新面板改为“快速汇总模式”（仅 2 次请求：`/panel/api/clients/list` + `/api/clients/batch-summary`），不再对 3x-ui 面板并发轰炸 N 次 `usageHistory` 请求；如需查看周期归档窗口数，可点击工具栏「🔄 同步原生归档」按需拉取。
-   - **搜索框局部刷新**：修复了旧版搜索框每输入一个字就整块重绘导致失焦的问题。
+   - **数据准确性与无刷新恢复**：
+     - 不再静默吞掉 `xui-monitor` 接口异常：若监控接口超时或鉴权失败，顶部会直接红色告警并保留 `—` 占位，**绝不伪造零值**；
+     - 当浏览器中 `3x-ui` 面板登录会话过期（返回登录 HTML 或 `401`/`403`）时，自动无缝回退拉取 `xui-monitor` 后端的 `/api/overview` 实测数据（点击弹窗「↻ 刷新」即可工作，不再必须整页 F5 刷新）；
+     - 修复了在「单客户端监控」标签页点击顶部「↻ 刷新」不更新详情的问题，以及搜索输入框在自动刷新时失焦的问题。
 
 ---
 
-## 7. 后续升级完整指南（服务端 + 油猴脚本）
+## 7. 后续升级与按版本回退完整指南
 
 升级分为 **服务端（`xui-monitor` 二进制）** 和 **浏览器端（油猴脚本）** 两部分。数据库结构会在新版本启动时**自动无损迁移**，所有配置 `/etc/xui-monitor/monitor.env`、SQLite 数据 `/var/lib/xui-monitor/monitor.db` 和日志 `/var/log/xui-monitor/monitor.log` 都会完整保留。
 
-### 第一步：推送代码并触发 GitHub Release（如果你自己改了源码）
+### 第一步：发布或触发构建（如果你自己改了源码）
 
 仓库已配置 GitHub Actions 自动构建（[`.github/workflows/monitor.yml`](../.github/workflows/monitor.yml)）：
-- 只要把改动 `push` 到 `xui-monitor` 分支（或推送 `v*` / `monitor-v*` 标签），GitHub Actions 会自动：
-  1. 运行 `go test -v ./...`
-  2. 编译静态二进制 `xui-monitor-linux-amd64` 与 `xui-monitor-linux-arm64`
-  3. 打包上传到 GitHub Release（默认覆盖更新 `xui-monitor-latest` 标签）
-
-> 等待 GitHub Actions 变成绿色对勾（通常 1–2 分钟）后，再在服务器上执行下面的升级命令。
+- 推送代码到 `xui-monitor` 分支：自动构建测试并更新 `xui-monitor-latest` Release。
+- **推送版本标签（推荐用于生产固定版本升级/回退）**：
+  ```bash
+  git tag monitor-v2.5.0
+  git push origin monitor-v2.5.0
+  ```
+  Actions 会自动以该标签名创建独立 GitHub Release（并将版本号注入二进制，可通过 `xui-monitor -version` 查看）。
 
 ---
 
-### 第二步：升级服务器上的 `xui-monitor`
+### 第二步：升级或切换指定版本（以 `root` 执行）
 
-#### 方式 A：一键脚本无损升级（最推荐）
-
-在 VPS 上以 `root` 或 `sudo` 执行：
+#### 方式 A：一键脚本无损升级 / 切换指定版本（最推荐）
 
 ```bash
+# 1. 升级到最新版本（更新前会自动把旧二进制备份至 /usr/local/bin/xui-monitor.bak）
 curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | \
-  sudo bash -s -- update
+  bash -s -- update
+
+# 2. 升级或回退到指定 Release 版本标签（例如 monitor-v2.5.0 或 monitor-v2.4.0）
+curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | \
+  bash -s -- update --tag monitor-v2.5.0
 ```
 
-*(如果你 Fork 了自己的仓库，请加上 `--repo 你的用户名/仓库名`；如果要安装指定版本标签，加上 `--tag 标签名`。)*
+*(如果你 Fork 了自己的仓库，请加上 `--repo 你的用户名/仓库名`。)*
 
-如果你想同时启用 **30 天速率保留**（可选）：
-```bash
-sudo nano /etc/xui-monitor/monitor.env
-# 找到 SPEED_RETENTION_DAYS=0 改为 SPEED_RETENTION_DAYS=30
-sudo systemctl restart xui-monitor
-```
-
-#### 方式 B：手动下载二进制升级（或离线上传编译产物）
+#### 方式 B：手动下载指定版本二进制升级 / 回退
 
 ```bash
 ARCH="amd64"   # ARM64 服务器改为 "arm64"
 REPO="bupt-backup-lab/3x-ui"
-TAG="xui-monitor-latest"
+TAG="monitor-v2.5.0"   # 或 xui-monitor-latest
+
+cp -f /usr/local/bin/xui-monitor /usr/local/bin/xui-monitor.bak 2>/dev/null || true
 
 cd /tmp
 curl -fLO "https://github.com/${REPO}/releases/download/${TAG}/xui-monitor-linux-${ARCH}"
 curl -fLO "https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
 grep " xui-monitor-linux-${ARCH}\$" SHA256SUMS.txt | sha256sum -c -
 
-sudo install -m 0755 "xui-monitor-linux-${ARCH}" /usr/local/bin/xui-monitor
-sudo systemctl restart xui-monitor
+install -m 0755 "xui-monitor-linux-${ARCH}" /usr/local/bin/xui-monitor
+systemctl restart xui-monitor
 ```
 
-#### 验证升级是否成功
+#### 验证升级/版本切换是否成功
 
 ```bash
-# 1. 查看服务状态与数据库文件大小
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh)" -- status
+# 1. 直接打印当前二进制版本号
+xui-monitor -version
 
-# 2. 查看启动日志（确认输出版本号已更新，例如 v2.3.0，且无报错）
-sudo journalctl -u xui-monitor -n 30 --no-pager
+# 2. 查看服务状态与数据库文件大小
+bash <(curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh) status
+
+# 3. 查看启动日志
+journalctl -u xui-monitor -n 30 --no-pager
 ```
 
 ---
 
 ### 第三步：升级暴力猴（Violentmonkey）油猴脚本
 
-服务端升级完后，浏览器里的油猴脚本不会自动跟随服务端变新（它保存在本地扩展里），需要更新一次脚本：
+服务端升级完后，浏览器里的油猴脚本需要同步更新一次：
 
-1. **方式 1（直接从 Release/Raw 链接导入更新）**：
-   - 打开 Violentmonkey 扩展管理面板 -> 点击右上角 **「+」->「从 URL 安装」**（或者点开旧脚本的「编辑」-> 覆盖粘贴新版内容）。
-   - 最新脚本地址：
-     `https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/userscript/xui-monitor.user.js`
-   - 安装/覆盖后，原有的 `xui_monitor_url`、`xui_monitor_token` 和本地备注均保存在扩展存储里，**无需重新配置**。
-2. **方式 2（如果开启了脚本自动检查更新）**：
-   - 在 Violentmonkey 扩展设置中点击 **「检查全部脚本更新」**（注意需为脚本配置更新 URL，或直接重新从 Raw URL 覆盖安装）。
-3. 刷新你的 `3x-ui` 面板网页即可生效。
+1. 打开 Violentmonkey 扩展管理面板 -> 点击 **「+」->「从 URL 安装」**（或编辑旧脚本覆盖粘贴）。
+2. 最新脚本地址：
+   `https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/userscript/xui-monitor.user.js`
+3. 覆盖后，原有的 `xui_monitor_url`、`xui_monitor_token` 和本地备注均保存在扩展存储里，**无需重新配置**。
+4. 刷新你的 `3x-ui` 面板网页即可生效。
 
 ---
 
@@ -230,16 +236,77 @@ sudo journalctl -u xui-monitor -n 30 --no-pager
 
 ```bash
 # 在线热备份 SQLite（不影响运行中的服务）
-sudo sqlite3 /var/lib/xui-monitor/monitor.db ".backup '/tmp/monitor-backup-$(date +%F).db'"
-sudo cp /usr/local/bin/xui-monitor /tmp/xui-monitor.bak
+sqlite3 /var/lib/xui-monitor/monitor.db ".backup '/tmp/monitor-backup-$(date +%F).db'"
+cp -f /usr/local/bin/xui-monitor /tmp/xui-monitor.bak
 ```
 
-如果新版本遇到任何异常需要回滚：
+如果新版本遇到任何异常需要回退，有两种方式：
 
 ```bash
-sudo systemctl stop xui-monitor
-sudo install -m 0755 /tmp/xui-monitor.bak /usr/local/bin/xui-monitor
-# 仅当数据库也需要退回时再覆盖 .db（一般向后兼容的加列升级无需回退数据库）
-# sudo cp /tmp/monitor-backup-YYYY-MM-DD.db /var/lib/xui-monitor/monitor.db
-sudo systemctl start xui-monitor
+# 方式 1：直接用 install.sh update 自动留下的本地备份秒级回退
+systemctl stop xui-monitor
+install -m 0755 /usr/local/bin/xui-monitor.bak /usr/local/bin/xui-monitor
+systemctl start xui-monitor
+
+# 方式 2：通过 GitHub Release 指定旧版本标签直接回退
+curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/install.sh | \
+  bash -s -- update --tag monitor-v2.4.0
 ```
+
+> 说明：新版本 SQLite 迁移仅使用向后兼容的 `CREATE TABLE IF NOT EXISTS` 与 `ALTER TABLE ADD COLUMN`，因此回退二进制通常无需回滚数据库；如确需连数据库一并还原，可在 `systemctl stop xui-monitor` 后用热备份文件覆盖 `/var/lib/xui-monitor/monitor.db`（同时删除旧 `-wal` / `-shm` 文件）再启动。
+
+---
+
+## 9. 月 100GB + 日 20GB 双层限额配置指南
+
+以“**10 人组，每人每月 100GB（20 号重置、用完即停），且每日最多 20GB（超额停用、次日 0 点自动恢复）**”为例：
+
+### 第一步：在原生 `3x-ui` 配置月度基础配额
+1. 为这 10 个用户统一设置相同的 **分组（Group）**（例如 `vip10`）。
+2. 每个客户端配置：
+   - **总流量（`totalGB`）**：`100` GB
+   - **流量重置（`trafficReset`）**：`每月（monthly）`
+   - **每月重置日（`trafficResetDay`）**：`20`
+3. 效果：当月累计达到 `100GB` 时，原生 `3x-ui` 会自动停用该客户端并在每月 20 号 00:00 清零恢复；你随时可以在面板里手动重置流量或手动启停。
+
+### 第二步：在 `xui-monitor` 配置每日 20GB 限额
+1. 确认 `/etc/xui-monitor/monitor.env` 中的 `XUI_API_TOKEN` 为 **Admin 权限**的 Token，且 `DAILY_QUOTA_ENABLED=true`、`TZ=Asia/Shanghai`。
+2. 打开 `xui-monitor` 独立 Web UI，点击右上角 **「🛡 日限额与公告」** -> **「⏱ 每日流量限额」**：
+   - 默认处于**关闭状态**，勾选 **「启用每日限额自动停用 & 次日 00:00 自动恢复」** 并点「保存全局设置」开启；
+   - 在 **「2. 按分组批量设置每日限额」** 中选择 `vip10`，填入 `20` GB/天，点击保存；
+   - 如需给某位用户单独放宽到 `30` GB 或设为 `0`（明确不限），在 **「3. 单个 / 批量客户端独立覆盖」** 中填写邮箱并保存（也可直接在客户端列表行点击 **「⚙ 日限」** 快捷调整）。
+3. **自动执行与安全边界**：
+   - 当某用户当日流量 `todayUp + todayDown >= 20GB` 时，`xui-monitor` 调用 `3x-ui` 的 `/panel/api/clients/bulkDisable` 停用该账号，并在本地记录暂停标记；
+   - 次日 `00:00:02`（按 `TZ` 时区），`xui-monitor` 仅对昨日因日限额被暂停的账号调用 `/panel/api/clients/bulkEnable` 自动开启：
+     - 你手动在 `3x-ui` 里关闭的账号，**不会**被误开启；
+     - 当月 `100GB` 也已耗尽的账号，即使调用 `bulkEnable` 也会被原生 `3x-ui` 的 `DepletedClientEmails` 自动拦截，必须等每月 20 号月度重置才会恢复；
+     - 当天你在 `xui-monitor` 中把某人的日限额从 `20GB` 调高到 `30GB`（或 `0`）时，会自动立即帮他恢复启用。
+
+---
+
+## 10. 按分组发订阅通知与 Nginx 挂件接入（按需启用）
+
+`xui-monitor` 内置了零侵入订阅页挂件 `/sub-widget.js` 与公开查询接口 `/api/public/sub-info?subId=...`（仅返回该 `subId` 匹配的公告、今日用量与日限状态，不暴露邮箱、IP、访问域名等敏感信息）。
+
+### 1. 编辑通知内容
+在 `xui-monitor` Web UI 点击 **「🛡 日限额与公告」** -> **「📢 订阅页通知公告」**：
+- 选择 **「按分组发送」**，分组填 `vip10`；
+- 填写标题与正文（如：`每月20号0点重置100GB；每日防滥用限额20GB；新增节点/维护通知...`）并保存；
+- 也支持同时发一条 **「全局所有用户」** 公告或给某人的 **「指定单个客户端」** 公告。
+
+### 2. 随时在 Nginx 中启用 / 撤回
+参考模板 [`deploy/nginx-sub-notice.conf.example`](../deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅页面路径的 `location` 中加入以下 4 行（注意把 `/your_secret_monitor_path` 换成你的实际 `MONITOR_BASE_PATH`）：
+
+```nginx
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="/your_secret_monitor_path/sub-widget.js" data-api="/your_secret_monitor_path/api/public/sub-info"></script></head>';
+sub_filter_once on;
+sub_filter_types text/html;
+```
+
+执行 `nginx -t && systemctl reload nginx` 后，该分组用户在浏览器打开订阅页面即可看到：
+- 分组通知 / 全局公告卡片；
+- 今日已用流量 / 日限额进度条（如 `12.40 GB / 20.00 GB`）；
+- 若因日限额被暂停，顶部会出现醒目的红色提示“**今日流量已达单日上限，已自动暂停，明日 00:00 自动恢复**”。
+
+日后如果不想展示了，只需注释掉 Nginx 里那 4 行并 `nginx -t && systemctl reload nginx` 即可无痕撤回。

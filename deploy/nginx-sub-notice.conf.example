@@ -1,0 +1,13 @@
+# 可选：为 3x-ui 订阅页面注入「分组/全局通知 + 今日流量进度 + 日限停用提示」挂件
+#
+# 使用方法：
+# 1. 将下方片段加入到你反代 3x-ui 订阅地址（如 /sub/ 或你自定义的订阅路径）的 Nginx location 块中
+# 2. 将 /your_secret_monitor_path 替换为你在 monitor.env 中配置的 MONITOR_BASE_PATH
+# 3. 执行 nginx -t && systemctl reload nginx 即可生效（无需修改 3x-ui 源码；不需要时注释掉即可撤销）
+
+# 必须清空压缩头以便 Nginx sub_filter 正常替换 HTML
+proxy_set_header Accept-Encoding "";
+
+sub_filter '</head>' '<script defer src="/your_secret_monitor_path/sub-widget.js" data-api="/your_secret_monitor_path/api/public/sub-info"></script></head>';
+sub_filter_once on;
+sub_filter_types text/html;

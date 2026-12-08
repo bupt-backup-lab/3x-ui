@@ -272,10 +272,14 @@ cmd_install() {
 
 cmd_update() {
   require_root
+  if [[ -f "$BIN_PATH" ]]; then
+    cp -f "$BIN_PATH" "${BIN_PATH}.bak"
+    info "已备份当前版本至 ${BIN_PATH}.bak（如需快速回退可恢复此文件）"
+  fi
   download_binary
   if [[ -f "$SERVICE_PATH" ]]; then
     systemctl restart xui-monitor
-    ok "xui-monitor 已升级并重启（原有配置、数据库与历史日志均已保留）"
+    ok "xui-monitor 已升级/切换至 ${TAG} 并重启（原有配置、数据库与历史日志均已保留）"
   else
     warn "未检测到 systemd 服务文件，正在补充安装服务..."
     write_default_env_if_missing
@@ -312,12 +316,15 @@ cmd_uninstall() {
 }
 
 cmd_status() {
+  if [[ -x "$BIN_PATH" ]]; then
+    echo "当前版本: $("$BIN_PATH" -version 2>/dev/null || echo '未知 (<= v2.4.0)')"
+  fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl status xui-monitor --no-pager || true
   fi
   echo ""
   echo "文件占用情况:"
-  ls -lh "$BIN_PATH" "$ENV_FILE" "$LOG_FILE" "${DATA_DIR}/monitor.db"* 2>/dev/null || true
+  ls -lh "$BIN_PATH" "${BIN_PATH}.bak" "$ENV_FILE" "$LOG_FILE" "${DATA_DIR}/monitor.db"* 2>/dev/null || true
 }
 
 cmd_logs() {

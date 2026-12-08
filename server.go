@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -16,21 +17,31 @@ import (
 //go:embed web/index.html
 var embeddedIndexHTML []byte
 
+//go:embed web/sub-widget.js
+var embeddedSubWidgetJS []byte
+
 const authCookieName = "xui_monitor_auth"
 
-// Server serves the embedded single-page Web UI and read-only JSON monitoring API.
+// Server serves the embedded single-page Web UI and monitoring/quota APIs.
 type Server struct {
-	cfg   *Config
-	store *Store
+	cfg         *Config
+	store       *Store
+	reconcileFn func(context.Context) (*ReconcileResult, error)
 }
 
-func NewServer(cfg *Config, store *Store) *Server {
-	return &Server{cfg: cfg, store: store}
+func NewServer(cfg *Config, store *Store, reconcileFn ...func(context.Context) (*ReconcileResult, error)) *Server {
+	var fn func(context.Context) (*ReconcileResult, error)
+	if len(reconcileFn) > 0 {
+		fn = reconcileFn[0]
+	}
+	return &Server{cfg: cfg, store: store, reconcileFn: fn}
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
+	mux.HandleFunc("/sub-widget.js", s.handleSubWidgetJS)
+	mux.HandleFunc("/api/public/sub-info", s.handlePublicSubInfo)
 	mux.HandleFunc("/api/login", s.handleLogin)
 	mux.HandleFunc("/api/logout", s.handleLogout)
 	mux.HandleFunc("/api/auth/check", s.handleAuthCheck)
@@ -40,6 +51,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/client/speed", s.requireAuth(s.handleClientSpeed))
 	mux.HandleFunc("/api/client/domains", s.requireAuth(s.handleClientDomains))
 	mux.HandleFunc("/api/search", s.requireAuth(s.handleGlobalSearch))
+	mux.HandleFunc("/api/quota/config", s.requireAuth(s.handleQuotaConfig))
+	mux.HandleFunc("/api/quota/settings", s.requireAuth(s.handleQuotaSettings))
+	mux.HandleFunc("/api/quota/rule", s.requireAuth(s.handleQuotaRuleUpsert))
+	mux.HandleFunc("/api/quota/rule/delete", s.requireAuth(s.handleQuotaRuleDelete))
+	mux.HandleFunc("/api/quota/reconcile", s.requireAuth(s.handleQuotaReconcile))
+	mux.HandleFunc("/api/notices", s.requireAuth(s.handleNoticesList))
+	mux.HandleFunc("/api/notices/upsert", s.requireAuth(s.handleNoticeUpsert))
+	mux.HandleFunc("/api/notices/delete", s.requireAuth(s.handleNoticeDelete))
 	mux.HandleFunc("/", s.handleIndex)
 
 	return s.wrapMiddleware(mux)
@@ -142,7 +161,42 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": Version})
+}
+
+func (s *Server) handleSubWidgetJS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(embeddedSubWidgetJS)
+}
+
+func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	subID := strings.TrimSpace(r.URL.Query().Get("subId"))
+	data, err := s.store.GetPublicSubInfo(subID, time.Now())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +418,224 @@ func (s *Server) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) triggerReconcile(ctx context.Context) (*ReconcileResult, error) {
+	if s.reconcileFn == nil {
+		return &ReconcileResult{}, nil
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return s.reconcileFn(rCtx)
+}
+
+func (s *Server) handleQuotaConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	data, err := s.store.GetQuotaConfig(s.cfg.DailyQuotaEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleQuotaSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled                *bool  `json:"enabled"`
+		DefaultDailyQuotaBytes *int64 `json:"defaultDailyQuotaBytes"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.store.SetQuotaSettings(req.Enabled, req.DefaultDailyQuotaBytes); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	reconcileRes, recErr := s.triggerReconcile(r.Context())
+	cfgResp, err := s.store.GetQuotaConfig(s.cfg.DailyQuotaEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	out := map[string]any{"config": cfgResp, "reconcile": reconcileRes}
+	if recErr != nil {
+		out["reconcileError"] = recErr.Error()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleQuotaRuleUpsert(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ScopeType  string   `json:"scopeType"`
+		ScopeKey   string   `json:"scopeKey"`
+		ScopeKeys  []string `json:"scopeKeys"`
+		LimitBytes int64    `json:"limitBytes"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	keys := req.ScopeKeys
+	if req.ScopeKey != "" {
+		keys = append([]string{req.ScopeKey}, keys...)
+	}
+	if len(keys) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "scopeKey is required"})
+		return
+	}
+	for _, k := range keys {
+		if err := s.store.UpsertQuotaRule(req.ScopeType, k, req.LimitBytes); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	reconcileRes, recErr := s.triggerReconcile(r.Context())
+	cfgResp, err := s.store.GetQuotaConfig(s.cfg.DailyQuotaEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	out := map[string]any{"config": cfgResp, "reconcile": reconcileRes}
+	if recErr != nil {
+		out["reconcileError"] = recErr.Error()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleQuotaRuleDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ScopeType string   `json:"scopeType"`
+		ScopeKey  string   `json:"scopeKey"`
+		ScopeKeys []string `json:"scopeKeys"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	keys := req.ScopeKeys
+	if req.ScopeKey != "" {
+		keys = append([]string{req.ScopeKey}, keys...)
+	}
+	if len(keys) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "scopeKey is required"})
+		return
+	}
+	for _, k := range keys {
+		if err := s.store.DeleteQuotaRule(req.ScopeType, k); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	reconcileRes, recErr := s.triggerReconcile(r.Context())
+	cfgResp, err := s.store.GetQuotaConfig(s.cfg.DailyQuotaEnabled)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	out := map[string]any{"config": cfgResp, "reconcile": reconcileRes}
+	if recErr != nil {
+		out["reconcileError"] = recErr.Error()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleQuotaReconcile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	res, err := s.triggerReconcile(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleNoticesList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	list, err := s.store.ListSubNotices()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notices": list})
+}
+
+func (s *Server) handleNoticeUpsert(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ScopeType string `json:"scopeType"`
+		ScopeKey  string `json:"scopeKey"`
+		Title     string `json:"title"`
+		Content   string `json:"content"`
+		Enabled   *bool  `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	en := true
+	if req.Enabled != nil {
+		en = *req.Enabled
+	}
+	if err := s.store.UpsertSubNotice(req.ScopeType, req.ScopeKey, req.Title, req.Content, en); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	list, err := s.store.ListSubNotices()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notices": list})
+}
+
+func (s *Server) handleNoticeDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ScopeType string `json:"scopeType"`
+		ScopeKey  string `json:"scopeKey"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.store.DeleteSubNotice(req.ScopeType, req.ScopeKey); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	list, err := s.store.ListSubNotices()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notices": list})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

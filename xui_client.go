@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -46,14 +47,27 @@ type ClientTrafficRow struct {
 	LastOnline int64  `json:"lastOnline"`
 }
 
-// ClientMetaRow mirrors group/comment metadata from /panel/api/clients/list.
+// ClientMetaRow mirrors group/comment/subId metadata from /panel/api/clients/list.
 type ClientMetaRow struct {
 	Email      string `json:"email"`
+	SubID      string `json:"subId"`
 	Group      string `json:"group"`
 	Comment    string `json:"comment"`
 	TotalGB    int64  `json:"totalGB"`
 	ExpiryTime int64  `json:"expiryTime"`
 	Enable     bool   `json:"enable"`
+}
+
+// BulkSetEnableReport describes a skipped client from /panel/api/clients/bulkEnable or bulkDisable.
+type BulkSetEnableReport struct {
+	Email  string `json:"email"`
+	Reason string `json:"reason"`
+}
+
+// BulkSetEnableResult mirrors service.BulkSetEnableResult from 3x-ui.
+type BulkSetEnableResult struct {
+	Changed int                   `json:"changed"`
+	Skipped []BulkSetEnableReport `json:"skipped,omitempty"`
 }
 
 // ServerStatus mirrors the lightweight subset of /panel/api/server/status.
@@ -114,20 +128,35 @@ func NewXUIClient(baseURL, token string, insecureTLS bool) *XUIClient {
 }
 
 func (c *XUIClient) getJSON(ctx context.Context, path string, out any) error {
-	return c.doJSON(ctx, http.MethodGet, path, out)
+	return c.doJSONBody(ctx, http.MethodGet, path, nil, out)
 }
 
 func (c *XUIClient) postJSON(ctx context.Context, path string, out any) error {
-	return c.doJSON(ctx, http.MethodPost, path, out)
+	return c.doJSONBody(ctx, http.MethodPost, path, nil, out)
 }
 
-func (c *XUIClient) doJSON(ctx context.Context, method, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+func (c *XUIClient) postJSONBody(ctx context.Context, path string, reqBody, out any) error {
+	return c.doJSONBody(ctx, http.MethodPost, path, reqBody, out)
+}
+
+func (c *XUIClient) doJSONBody(ctx context.Context, method, path string, reqBody, out any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("encode %s body: %w", path, err)
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -157,6 +186,27 @@ func (c *XUIClient) doJSON(ctx context.Context, method, path string, out any) er
 		return fmt.Errorf("decode %s obj: %w", path, err)
 	}
 	return nil
+}
+
+// BulkDisable calls POST /panel/api/clients/bulkDisable for the given client emails.
+func (c *XUIClient) BulkDisable(ctx context.Context, emails []string) (*BulkSetEnableResult, error) {
+	return c.bulkSetEnable(ctx, "/panel/api/clients/bulkDisable", emails)
+}
+
+// BulkEnable calls POST /panel/api/clients/bulkEnable for the given client emails.
+func (c *XUIClient) BulkEnable(ctx context.Context, emails []string) (*BulkSetEnableResult, error) {
+	return c.bulkSetEnable(ctx, "/panel/api/clients/bulkEnable", emails)
+}
+
+func (c *XUIClient) bulkSetEnable(ctx context.Context, path string, emails []string) (*BulkSetEnableResult, error) {
+	if len(emails) == 0 {
+		return &BulkSetEnableResult{}, nil
+	}
+	var res BulkSetEnableResult
+	if err := c.postJSONBody(ctx, path, map[string][]string{"emails": emails}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 // FetchOnlineClients calls POST /panel/api/clients/onlines (the same endpoint the 3x-ui UI uses).

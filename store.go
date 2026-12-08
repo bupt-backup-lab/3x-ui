@@ -35,6 +35,7 @@ type cachedClientState struct {
 	updatedAt  int64
 	group      string
 	comment    string
+	subID      string
 }
 
 type cachedCounts struct {
@@ -72,57 +73,69 @@ type ActiveNodeIPEntry struct {
 
 // OverviewResponse is returned by GET /api/overview.
 type OverviewResponse struct {
-	Date                string                `json:"date"`
-	ServerNow           int64                 `json:"serverNow"`
-	TodayUp             int64                 `json:"todayUp"`
-	TodayDown           int64                 `json:"todayDown"`
-	TotalUp             int64                 `json:"totalUp"`
-	TotalDown           int64                 `json:"totalDown"`
-	ActiveClients       int                   `json:"activeClients"`
-	OnlineClients       int                   `json:"onlineClients"`
-	ActiveIPs           int                   `json:"activeIps"`
-	ActiveWindowSeconds int64                 `json:"activeWindowSeconds"`
-	ActiveIPList        []ActiveNodeIPEntry   `json:"activeIpList,omitempty"`
-	UniqueIPs           int                   `json:"uniqueIps"`
-	UniqueDomains       int                   `json:"uniqueDomains"`
-	AvailableDates      []string              `json:"availableDates"`
-	AvailableGroups     []string              `json:"availableGroups"`
-	DailySeries         []DailyTrafficRow     `json:"dailySeries"`
-	ServerStatus        *ServerStatus         `json:"serverStatus,omitempty"`
-	Clients             []ClientOverviewEntry `json:"clients"`
+	Date                   string                `json:"date"`
+	ServerNow              int64                 `json:"serverNow"`
+	TodayUp                int64                 `json:"todayUp"`
+	TodayDown              int64                 `json:"todayDown"`
+	TotalUp                int64                 `json:"totalUp"`
+	TotalDown              int64                 `json:"totalDown"`
+	ActiveClients          int                   `json:"activeClients"`
+	OnlineClients          int                   `json:"onlineClients"`
+	ActiveIPs              int                   `json:"activeIps"`
+	ActiveWindowSeconds    int64                 `json:"activeWindowSeconds"`
+	ActiveIPList           []ActiveNodeIPEntry   `json:"activeIpList,omitempty"`
+	UniqueIPs              int                   `json:"uniqueIps"`
+	UniqueDomains          int                   `json:"uniqueDomains"`
+	DailyQuotaEnabled      bool                  `json:"dailyQuotaEnabled"`
+	DefaultDailyQuotaBytes int64                 `json:"defaultDailyQuotaBytes"`
+	DailyQuotaPausedCount  int                   `json:"dailyQuotaPausedCount"`
+	AvailableDates         []string              `json:"availableDates"`
+	AvailableGroups        []string              `json:"availableGroups"`
+	DailySeries            []DailyTrafficRow     `json:"dailySeries"`
+	ServerStatus           *ServerStatus         `json:"serverStatus,omitempty"`
+	Clients                []ClientOverviewEntry `json:"clients"`
 }
 
 type ClientOverviewEntry struct {
-	Email         string `json:"email"`
-	Group         string `json:"group"`
-	Comment       string `json:"comment"`
-	Enabled       bool   `json:"enabled"`
-	Online        bool   `json:"online"`
-	CurrentUp     int64  `json:"currentUp"`
-	CurrentDown   int64  `json:"currentDown"`
-	QuotaTotal    int64  `json:"quotaTotal"`
-	ExpiryTime    int64  `json:"expiryTime"`
-	TodayUp       int64  `json:"todayUp"`
-	TodayDown     int64  `json:"todayDown"`
-	TotalUp       int64  `json:"totalUp"`
-	TotalDown     int64  `json:"totalDown"`
-	ActiveIPCount int    `json:"activeIpCount"`
-	IPCount       int    `json:"ipCount"`
-	DomainCount   int    `json:"domainCount"`
-	LastOnline    int64  `json:"lastOnline"`
+	Email              string `json:"email"`
+	SubID              string `json:"subId,omitempty"`
+	Group              string `json:"group"`
+	Comment            string `json:"comment"`
+	Enabled            bool   `json:"enabled"`
+	Online             bool   `json:"online"`
+	CurrentUp          int64  `json:"currentUp"`
+	CurrentDown        int64  `json:"currentDown"`
+	QuotaTotal         int64  `json:"quotaTotal"`
+	ExpiryTime         int64  `json:"expiryTime"`
+	TodayUp            int64  `json:"todayUp"`
+	TodayDown          int64  `json:"todayDown"`
+	TotalUp            int64  `json:"totalUp"`
+	TotalDown          int64  `json:"totalDown"`
+	DailyLimitBytes    int64  `json:"dailyLimitBytes"`
+	DailyLimitSource   string `json:"dailyLimitSource,omitempty"`
+	PausedByDailyQuota bool   `json:"pausedByDailyQuota,omitempty"`
+	PausedDate         string `json:"pausedDate,omitempty"`
+	ActiveIPCount      int    `json:"activeIpCount"`
+	IPCount            int    `json:"ipCount"`
+	DomainCount        int    `json:"domainCount"`
+	LastOnline         int64  `json:"lastOnline"`
 }
 
 // ClientBatchSummary is returned by GET /api/clients/batch-summary for Violentmonkey.
 type ClientBatchSummary struct {
-	Email         string `json:"email"`
-	Online        bool   `json:"online"`
-	TodayUp       int64  `json:"todayUp"`
-	TodayDown     int64  `json:"todayDown"`
-	TotalUp       int64  `json:"totalUp"`
-	TotalDown     int64  `json:"totalDown"`
-	ActiveIPCount int    `json:"activeIpCount"`
-	IPCount       int    `json:"ipCount"`
-	DomainCount   int    `json:"domainCount"`
+	Email              string `json:"email"`
+	Online             bool   `json:"online"`
+	TodayUp            int64  `json:"todayUp"`
+	TodayDown          int64  `json:"todayDown"`
+	TotalUp            int64  `json:"totalUp"`
+	TotalDown          int64  `json:"totalDown"`
+	DailyLimitBytes    int64  `json:"dailyLimitBytes"`
+	DailyLimitSource   string `json:"dailyLimitSource,omitempty"`
+	PausedByDailyQuota bool   `json:"pausedByDailyQuota,omitempty"`
+	PausedDate         string `json:"pausedDate,omitempty"`
+	ActiveIPCount      int    `json:"activeIpCount"`
+	IPCount            int    `json:"ipCount"`
+	DomainCount        int    `json:"domainCount"`
 }
 
 type DailyTrafficRow struct {
@@ -145,6 +158,7 @@ type IPHistoryRow struct {
 
 type ClientDetailResponse struct {
 	Email               string            `json:"email"`
+	SubID               string            `json:"subId,omitempty"`
 	Group               string            `json:"group"`
 	Comment             string            `json:"comment"`
 	Enabled             bool              `json:"enabled"`
@@ -155,6 +169,10 @@ type ClientDetailResponse struct {
 	TotalDown           int64             `json:"totalDown"`
 	QuotaTotal          int64             `json:"quotaTotal"`
 	ExpiryTime          int64             `json:"expiryTime"`
+	DailyLimitBytes     int64             `json:"dailyLimitBytes"`
+	DailyLimitSource    string            `json:"dailyLimitSource,omitempty"`
+	PausedByDailyQuota  bool              `json:"pausedByDailyQuota,omitempty"`
+	PausedDate          string            `json:"pausedDate,omitempty"`
 	LastOnline          int64             `json:"lastOnline"`
 	ActiveIPCount       int               `json:"activeIpCount"`
 	ActiveWindowSeconds int64             `json:"activeWindowSeconds"`
@@ -294,6 +312,7 @@ func (s *Store) migrate() error {
 			email TEXT PRIMARY KEY,
 			client_group TEXT NOT NULL DEFAULT '',
 			comment TEXT NOT NULL DEFAULT '',
+			sub_id TEXT NOT NULL DEFAULT '',
 			last_raw_up INTEGER NOT NULL DEFAULT 0,
 			last_raw_down INTEGER NOT NULL DEFAULT 0,
 			total_up INTEGER NOT NULL DEFAULT 0,
@@ -348,6 +367,34 @@ func (s *Store) migrate() error {
 			offset INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0
 		);`,
+		`CREATE TABLE IF NOT EXISTS monitor_settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS daily_quota_rules (
+			scope_type TEXT NOT NULL,
+			scope_key TEXT NOT NULL,
+			limit_bytes INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (scope_type, scope_key)
+		);`,
+		`CREATE TABLE IF NOT EXISTS daily_quota_pauses (
+			email TEXT PRIMARY KEY,
+			paused_date TEXT NOT NULL,
+			used_bytes INTEGER NOT NULL DEFAULT 0,
+			limit_bytes INTEGER NOT NULL DEFAULT 0,
+			paused_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE IF NOT EXISTS sub_notices (
+			scope_type TEXT NOT NULL,
+			scope_key TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (scope_type, scope_key)
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -359,6 +406,7 @@ func (s *Store) migrate() error {
 	for _, alter := range []string{
 		`ALTER TABLE client_totals ADD COLUMN client_group TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE client_totals ADD COLUMN comment TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE client_totals ADD COLUMN sub_id TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE client_totals ADD COLUMN reset_count INTEGER NOT NULL DEFAULT 0;`,
 		`ALTER TABLE daily_domain_stats ADD COLUMN proto TEXT NOT NULL DEFAULT '';`,
 	} {
@@ -369,6 +417,7 @@ func (s *Store) migrate() error {
 	for _, idx := range []string{
 		`CREATE INDEX IF NOT EXISTS idx_domain_stats_email_domain ON daily_domain_stats(email, domain);`,
 		`CREATE INDEX IF NOT EXISTS idx_domain_stats_domain ON daily_domain_stats(domain);`,
+		`CREATE INDEX IF NOT EXISTS idx_client_totals_sub_id ON client_totals(sub_id);`,
 	} {
 		if _, err := s.db.Exec(idx); err != nil {
 			return fmt.Errorf("create index: %w", err)
@@ -450,7 +499,7 @@ func (s *Store) normalizeStoredIPv6() error {
 }
 
 func (s *Store) loadCaches() error {
-	cRows, err := s.db.Query(`SELECT email, client_group, comment, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, enabled, last_online, reset_count, updated_at FROM client_totals`)
+	cRows, err := s.db.Query(`SELECT email, client_group, comment, sub_id, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, enabled, last_online, reset_count, updated_at FROM client_totals`)
 	if err != nil {
 		return err
 	}
@@ -458,7 +507,7 @@ func (s *Store) loadCaches() error {
 	for cRows.Next() {
 		var email string
 		var st cachedClientState
-		if err := cRows.Scan(&email, &st.group, &st.comment, &st.lastUp, &st.lastDown, &st.totalUp, &st.totalDown, &st.quotaTotal, &st.expiryTime, &st.enabled, &st.lastOnline, &st.resetCount, &st.updatedAt); err != nil {
+		if err := cRows.Scan(&email, &st.group, &st.comment, &st.subID, &st.lastUp, &st.lastDown, &st.totalUp, &st.totalDown, &st.quotaTotal, &st.expiryTime, &st.enabled, &st.lastOnline, &st.resetCount, &st.updatedAt); err != nil {
 			_ = cRows.Close()
 			return err
 		}
@@ -513,7 +562,7 @@ func (s *Store) getServerStatus() *ServerStatus {
 	return &cp
 }
 
-// UpsertClientMetadata syncs group/comment metadata from /panel/api/clients/list.
+// UpsertClientMetadata syncs group/comment/subId metadata from /panel/api/clients/list.
 func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -525,7 +574,7 @@ func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
 			continue
 		}
 		if st, ok := s.clientCache[r.Email]; ok {
-			if st.group == r.Group && st.comment == r.Comment {
+			if st.group == r.Group && st.comment == r.Comment && st.subID == r.SubID {
 				continue
 			}
 			changed = append(changed, r)
@@ -542,14 +591,14 @@ func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(`UPDATE client_totals SET client_group = ?, comment = ? WHERE email = ?`)
+	stmt, err := tx.Prepare(`UPDATE client_totals SET client_group = ?, comment = ?, sub_id = ? WHERE email = ?`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
 	for _, r := range changed {
-		if _, err := stmt.Exec(r.Group, r.Comment, r.Email); err != nil {
+		if _, err := stmt.Exec(r.Group, r.Comment, r.SubID, r.Email); err != nil {
 			return err
 		}
 	}
@@ -562,6 +611,7 @@ func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
 		if st, ok := s.clientCache[r.Email]; ok {
 			st.group = r.Group
 			st.comment = r.Comment
+			st.subID = r.SubID
 			s.clientCache[r.Email] = st
 		}
 	}
@@ -826,6 +876,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 		if prev, ok := s.clientCache[email]; ok {
 			st.group = prev.group
 			st.comment = prev.comment
+			st.subID = prev.subID
 		}
 		s.clientCache[email] = st
 	}
@@ -1286,23 +1337,29 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 	}
 	activeByEmail, activeList := s.snapshotActiveIPs(now.Unix(), DefaultActiveIPWindowSeconds)
 
+	quotaCtx, _ := s.loadQuotaContext()
+	todayDate := now.Format("2006-01-02")
+
 	out := &OverviewResponse{
-		Date:                date,
-		ServerNow:           now.Unix(),
-		ActiveIPs:           len(activeList),
-		ActiveWindowSeconds: DefaultActiveIPWindowSeconds,
-		ActiveIPList:        activeList,
-		UniqueIPs:           uniqueIPs,
-		UniqueDomains:       uniqueDomains,
-		ServerStatus:        s.getServerStatus(),
-		AvailableGroups:     []string{},
-		DailySeries:         []DailyTrafficRow{},
-		Clients:             []ClientOverviewEntry{},
+		Date:                   date,
+		ServerNow:              now.Unix(),
+		ActiveIPs:              len(activeList),
+		ActiveWindowSeconds:    DefaultActiveIPWindowSeconds,
+		ActiveIPList:           activeList,
+		UniqueIPs:              uniqueIPs,
+		UniqueDomains:          uniqueDomains,
+		DailyQuotaEnabled:      quotaCtx.Enabled,
+		DefaultDailyQuotaBytes: quotaCtx.DefaultLimitBytes,
+		ServerStatus:           s.getServerStatus(),
+		AvailableGroups:        []string{},
+		DailySeries:            []DailyTrafficRow{},
+		Clients:                []ClientOverviewEntry{},
 	}
 
 	rows, err := s.db.Query(`
 		SELECT
 			t.email,
+			t.sub_id,
 			t.client_group,
 			t.comment,
 			t.enabled,
@@ -1328,7 +1385,7 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		var item ClientOverviewEntry
 		var enabledInt int
 		if err := rows.Scan(
-			&item.Email, &item.Group, &item.Comment, &enabledInt, &item.CurrentUp, &item.CurrentDown,
+			&item.Email, &item.SubID, &item.Group, &item.Comment, &enabledInt, &item.CurrentUp, &item.CurrentDown,
 			&item.QuotaTotal, &item.ExpiryTime, &item.TodayUp, &item.TodayDown,
 			&item.TotalUp, &item.TotalDown, &item.LastOnline,
 		); err != nil {
@@ -1339,6 +1396,12 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		item.ActiveIPCount = len(activeByEmail[item.Email])
 		item.IPCount = ipByEmail[item.Email]
 		item.DomainCount = domByEmail[item.Email]
+		item.DailyLimitBytes, item.DailyLimitSource = quotaCtx.Resolve(item.Email, item.Group)
+		if p, ok := quotaCtx.Pauses[item.Email]; ok && p.PausedDate == todayDate {
+			item.PausedByDailyQuota = true
+			item.PausedDate = p.PausedDate
+			out.DailyQuotaPausedCount++
+		}
 		if item.Group != "" && !groupSeen[item.Group] {
 			groupSeen[item.Group] = true
 			out.AvailableGroups = append(out.AvailableGroups, item.Group)
@@ -1397,8 +1460,9 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 }
 
 func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, error) {
+	todayStr := time.Now().In(s.loc).Format("2006-01-02")
 	if date == "" {
-		date = time.Now().In(s.loc).Format("2006-01-02")
+		date = todayStr
 	}
 	s.mu.RLock()
 	onlineMap := make(map[string]bool, len(s.onlineSet))
@@ -1412,10 +1476,12 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 		return nil, err
 	}
 	activeByEmail, _ := s.snapshotActiveIPs(time.Now().Unix(), DefaultActiveIPWindowSeconds)
+	quotaCtx, _ := s.loadQuotaContext()
 
 	rows, err := s.db.Query(`
 		SELECT
 			t.email,
+			t.client_group,
 			COALESCE(d.up, 0),
 			COALESCE(d.down, 0),
 			t.total_up,
@@ -1430,13 +1496,19 @@ func (s *Store) GetBatchSummary(date string) (map[string]ClientBatchSummary, err
 	res := make(map[string]ClientBatchSummary)
 	for rows.Next() {
 		var item ClientBatchSummary
-		if err := rows.Scan(&item.Email, &item.TodayUp, &item.TodayDown, &item.TotalUp, &item.TotalDown); err != nil {
+		var grp string
+		if err := rows.Scan(&item.Email, &grp, &item.TodayUp, &item.TodayDown, &item.TotalUp, &item.TotalDown); err != nil {
 			return nil, err
 		}
 		item.Online = onlineMap[item.Email]
 		item.ActiveIPCount = len(activeByEmail[item.Email])
 		item.IPCount = ipByEmail[item.Email]
 		item.DomainCount = domByEmail[item.Email]
+		item.DailyLimitBytes, item.DailyLimitSource = quotaCtx.Resolve(item.Email, grp)
+		if p, ok := quotaCtx.Pauses[item.Email]; ok && p.PausedDate == todayStr {
+			item.PausedByDailyQuota = true
+			item.PausedDate = p.PausedDate
+		}
 		res[item.Email] = item
 	}
 	return res, rows.Err()
@@ -1455,13 +1527,20 @@ func (s *Store) GetClientDetail(email string, bucketSeconds ...int) (*ClientDeta
 		IPs:                 []IPHistoryRow{},
 	}
 	var enabledInt int
-	err := s.db.QueryRow(`SELECT client_group, comment, enabled, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, last_online FROM client_totals WHERE email = ?`, email).
-		Scan(&detail.Group, &detail.Comment, &enabledInt, &detail.CurrentUp, &detail.CurrentDown, &detail.TotalUp, &detail.TotalDown, &detail.QuotaTotal, &detail.ExpiryTime, &detail.LastOnline)
+	err := s.db.QueryRow(`SELECT sub_id, client_group, comment, enabled, last_raw_up, last_raw_down, total_up, total_down, quota_total, expiry_time, last_online FROM client_totals WHERE email = ?`, email).
+		Scan(&detail.SubID, &detail.Group, &detail.Comment, &enabledInt, &detail.CurrentUp, &detail.CurrentDown, &detail.TotalUp, &detail.TotalDown, &detail.QuotaTotal, &detail.ExpiryTime, &detail.LastOnline)
 	if err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
 	if err == nil {
 		detail.Enabled = enabledInt != 0
+	}
+	quotaCtx, _ := s.loadQuotaContext()
+	detail.DailyLimitBytes, detail.DailyLimitSource = quotaCtx.Resolve(email, detail.Group)
+	todayStr := time.Now().In(s.loc).Format("2006-01-02")
+	if p, ok := quotaCtx.Pauses[email]; ok && p.PausedDate == todayStr {
+		detail.PausedByDailyQuota = true
+		detail.PausedDate = p.PausedDate
 	}
 
 	s.mu.RLock()

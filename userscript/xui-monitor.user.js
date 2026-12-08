@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         3x-ui 历史流量统计 & 监控增强
 // @namespace    https://github.com/MHSanaei/3x-ui
-// @version      2.4.0
-// @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(24h速率时间标尺/当前同时使用IP/IP与域名卡片式排版/自动标签)，支持暗色模式且绝不修改原页面表格排版
+// @version      2.5.0
+// @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(今日日限额/24h速率/在用IP/域名/自动标签)，数据异常绝不静默伪造零值，支持暗色模式且绝不修改原页面表格排版
 // @match        *://*/*/panel/*
 // @match        *://*/panel/*
 // @grant        GM_xmlhttpRequest
@@ -35,6 +35,11 @@
 
   let cachedCsrfToken = null;
   let batchSummary = {};
+  let hasValidMonitorSummary = false;
+  let monitorFetchError = '';
+  let panelFetchWarning = '';
+  let lastLoadedAt = 0;
+  let isLoadingOverview = false;
   let batchActiveUniqueIps = 0;
   let batchActiveWindowSec = 180;
   let batchActiveIpList = [];
@@ -259,9 +264,16 @@
     const res = await fetch(url, {
       method: 'GET',
       credentials: 'same-origin',
-      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' },
       signal,
     });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`PANEL_SESSION_EXPIRED (HTTP ${res.status})`);
+    }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) {
+      throw new Error('PANEL_SESSION_EXPIRED (面板返回非 JSON 页面，请刷新网页或重新登录)');
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
     if (!json?.success) throw new Error(json?.msg || 'API request failed');
@@ -360,12 +372,27 @@
     });
   }
 
-  async function monitorGet(pathAndQuery) {
+  async function monitorGet(pathAndQuery, retries = 1) {
     const { url, token } = getMonitorCfg();
     if (!url) throw new Error('NO_MONITOR_URL');
     const headers = {};
     if (token) headers['X-Monitor-Token'] = token;
-    return gmRequest('GET', `${url}${pathAndQuery}`, headers);
+    const sep = pathAndQuery.includes('?') ? '&' : '?';
+    const bustUrl = `${url}${pathAndQuery}${sep}_t=${Date.now()}`;
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await gmRequest('GET', bustUrl, headers);
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retries && !String(err?.message || '').includes('HTTP 401')) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        break;
+      }
+    }
+    throw lastErr || new Error('Monitor request failed');
   }
 
   async function runPool(items, concurrency, worker, signal) {
@@ -790,50 +817,147 @@
       renderActiveTab();
     }
 
+    function setRefreshBtnBusy(busy) {
+      const btn = document.getElementById('xm-refresh-all');
+      if (!btn) return;
+      btn.disabled = busy;
+      btn.textContent = busy ? '↻ 刷新中...' : '↻ 刷新';
+    }
+
     async function loadOverviewData(forceNativeHistory = false) {
       if (controller) controller.abort();
       controller = new AbortController();
       const { signal } = controller;
       const base = getBasePrefix();
+      const hasMonitorCfg = Boolean(getMonitorCfg().url);
+      isLoadingOverview = true;
+      setRefreshBtnBusy(true);
+      monitorFetchError = '';
+      panelFetchWarning = '';
       uiState.statusText = '正在拉取客户端列表与监控汇总...';
-      if (uiState.tab === 'overview') renderActiveTab();
+      if (uiState.tab === 'overview') renderOverviewTab();
 
       try {
-        const [clients, monitorRes] = await Promise.all([
-          panelFetchJson(`${base}/panel/api/clients/list`, signal),
-          getMonitorCfg().url
-            ? monitorGet('/api/clients/batch-summary').catch(() => null)
-            : Promise.resolve(null),
-        ]);
+        const panelPromise = panelFetchJson(`${base}/panel/api/clients/list`, signal)
+          .then((data) => ({ ok: true, data }))
+          .catch((err) => ({ ok: false, err }));
 
-        if (monitorRes && monitorRes.clients) {
-          batchSummary = monitorRes.clients;
-          batchActiveUniqueIps = Number(monitorRes.activeUniqueIps || 0);
-          batchActiveWindowSec = Number(monitorRes.activeWindowSeconds || 180);
-          batchActiveIpList = Array.isArray(monitorRes.activeIpList) ? monitorRes.activeIpList : [];
+        const monitorPromise = hasMonitorCfg
+          ? monitorGet('/api/clients/batch-summary')
+              .then((data) => ({ ok: true, data }))
+              .catch((err) => ({ ok: false, err }))
+          : Promise.resolve({ ok: false, unconfigured: true });
+
+        const [panelRes, monRes] = await Promise.all([panelPromise, monitorPromise]);
+
+        if (signal.aborted) return;
+
+        // If 3x-ui panel session failed (e.g. expired cookie / SPA redirect), fall back to xui-monitor /api/overview
+        // so read-only data remains 100% accurate without forcing a full browser reload.
+        if (!panelRes.ok) {
+          if (panelRes.err?.name === 'AbortError') return;
+          if (hasMonitorCfg) {
+            try {
+              const ov = await monitorGet('/api/overview');
+              if (signal.aborted) return;
+              const ovClients = Array.isArray(ov?.clients) ? ov.clients : [];
+              hasValidMonitorSummary = true;
+              batchActiveUniqueIps = Number(ov?.activeIps || 0);
+              batchActiveWindowSec = Number(ov?.activeWindowSeconds || 180);
+              batchActiveIpList = Array.isArray(ov?.activeIpList) ? ov.activeIpList : [];
+              batchSummary = {};
+              rows = ovClients.map((c) => {
+                const curUp = Number(c.currentUp || 0);
+                const curDown = Number(c.currentDown || 0);
+                const lifeUp = Number(c.totalUp || 0);
+                const lifeDown = Number(c.totalDown || 0);
+                const todayUp = Number(c.todayUp || 0);
+                const todayDown = Number(c.todayDown || 0);
+                batchSummary[c.email] = {
+                  email: c.email,
+                  online: Boolean(c.online),
+                  todayUp,
+                  todayDown,
+                  totalUp: lifeUp,
+                  totalDown: lifeDown,
+                  dailyLimitBytes: Number(c.dailyLimitBytes || 0),
+                  dailyLimitSource: c.dailyLimitSource || '',
+                  pausedByDailyQuota: Boolean(c.pausedByDailyQuota),
+                  pausedDate: c.pausedDate || '',
+                  activeIpCount: Number(c.activeIpCount || 0),
+                  ipCount: Number(c.ipCount || 0),
+                  domainCount: Number(c.domainCount || 0),
+                };
+                return {
+                  email: c.email || '',
+                  group: c.group || '',
+                  enable: c.enabled ? 1 : 0,
+                  limit: Number(c.quotaTotal || 0),
+                  currentUp: curUp,
+                  currentDown: curDown,
+                  currentTotal: curUp + curDown,
+                  lifetimeUp: lifeUp,
+                  lifetimeDown: lifeDown,
+                  lifetimeTotal: lifeUp + lifeDown,
+                  windowCount: 0,
+                  todayTotal: todayUp + todayDown,
+                  dailyLimitBytes: Number(c.dailyLimitBytes || 0),
+                  dailyLimitSource: c.dailyLimitSource || '',
+                  pausedByDailyQuota: Boolean(c.pausedByDailyQuota),
+                  activeIpCount: Number(c.activeIpCount || 0),
+                  ipCount: Number(c.ipCount || 0),
+                  domainCount: Number(c.domainCount || 0),
+                  online: Boolean(c.online),
+                  hasMonitor: true,
+                  error: '',
+                };
+              });
+              lastLoadedAt = Date.now();
+              panelFetchWarning = `3x-ui 面板会话受限（${panelRes.err?.message || '请刷新网页重新登录以使用设流量'}），当前已自动使用 xui-monitor 后端实测数据`;
+              uiState.statusText = `已加载 ${rows.length} 个客户端（来自 xui-monitor 后端 · ${new Date(lastLoadedAt).toLocaleTimeString()}）`;
+              if (uiState.tab === 'overview') renderOverviewTab();
+              return;
+            } catch (ovErr) {
+              monitorFetchError = ovErr?.message || 'xui-monitor 查询失败';
+            }
+          }
+          throw panelRes.err || new Error('3x-ui 面板请求失败');
+        }
+
+        const clients = panelRes.data;
+        if (monRes.ok && monRes.data && monRes.data.clients) {
+          batchSummary = monRes.data.clients;
+          hasValidMonitorSummary = true;
+          batchActiveUniqueIps = Number(monRes.data.activeUniqueIps || 0);
+          batchActiveWindowSec = Number(monRes.data.activeWindowSeconds || 180);
+          batchActiveIpList = Array.isArray(monRes.data.activeIpList) ? monRes.data.activeIpList : [];
         } else {
+          hasValidMonitorSummary = false;
+          batchSummary = {};
           batchActiveUniqueIps = 0;
           batchActiveIpList = [];
+          if (hasMonitorCfg && !monRes.unconfigured) {
+            monitorFetchError = monRes.err?.message || 'xui-monitor 接口返回异常';
+          }
         }
 
         if (!Array.isArray(clients) || !clients.length) {
           rows = [];
+          lastLoadedAt = Date.now();
           uiState.statusText = '当前面板暂无客户端';
-          renderActiveTab();
+          if (uiState.tab === 'overview') renderOverviewTab();
           return;
         }
 
-        const hasMonitorSummary = Boolean(monitorRes && monitorRes.clients);
-        const needNativeFetch = forceNativeHistory || !hasMonitorSummary;
+        const needNativeFetch = forceNativeHistory || !hasMonitorCfg;
 
         if (!needNativeFetch) {
-          // Fast path: reuse xui-monitor batch-summary instead of firing N usageHistory requests.
           rows = clients.map((c) => {
             const curUp = c?.traffic?.up || 0;
             const curDown = c?.traffic?.down || 0;
-            const mon = batchSummary[c.email] || {};
-            const lifeUp = Math.max(curUp, mon.totalUp || 0);
-            const lifeDown = Math.max(curDown, mon.totalDown || 0);
+            const mon = hasValidMonitorSummary ? (batchSummary[c.email] || null) : null;
+            const lifeUp = mon ? Math.max(curUp, mon.totalUp || 0) : curUp;
+            const lifeDown = mon ? Math.max(curDown, mon.totalDown || 0) : curDown;
             return {
               email: c.email || '',
               group: c.group || '',
@@ -846,27 +970,35 @@
               lifetimeDown: lifeDown,
               lifetimeTotal: lifeUp + lifeDown,
               windowCount: 0,
-              todayTotal: (mon.todayUp || 0) + (mon.todayDown || 0),
-              activeIpCount: mon.activeIpCount || 0,
-              ipCount: mon.ipCount || 0,
-              domainCount: mon.domainCount || 0,
-              online: Boolean(mon.online),
+              todayTotal: mon ? ((mon.todayUp || 0) + (mon.todayDown || 0)) : null,
+              dailyLimitBytes: mon ? Number(mon.dailyLimitBytes || 0) : 0,
+              dailyLimitSource: mon ? (mon.dailyLimitSource || '') : '',
+              pausedByDailyQuota: mon ? Boolean(mon.pausedByDailyQuota) : false,
+              activeIpCount: mon ? (mon.activeIpCount || 0) : null,
+              ipCount: mon ? (mon.ipCount || 0) : null,
+              domainCount: mon ? (mon.domainCount || 0) : null,
+              online: mon ? Boolean(mon.online) : false,
+              hasMonitor: Boolean(mon),
               error: '',
             };
           });
-          uiState.statusText = `已加载 ${rows.length} 个客户端（快速汇总模式，仅 2 次请求已融合 xui-monitor）`;
-          if (uiState.tab === 'overview') renderActiveTab();
+          lastLoadedAt = Date.now();
+          uiState.statusText = hasValidMonitorSummary
+            ? `已加载 ${rows.length} 个客户端（实时融合 xui-monitor · ${new Date(lastLoadedAt).toLocaleTimeString()}）`
+            : `已加载 ${rows.length} 个客户端基础状态（⚠ 监控服务未连上，今日/IP/域名暂不可用，绝不伪造零值）`;
+          if (uiState.tab === 'overview') renderOverviewTab();
           return;
         }
 
         let done = 0;
         const total = clients.length;
         uiState.statusText = `正在并发获取 usageHistory: 0 / ${total}`;
+        if (uiState.tab === 'overview') renderOverviewTab();
 
         rows = await runPool(clients, CONCURRENCY, async (c) => {
           const curUp = c?.traffic?.up || 0;
           const curDown = c?.traffic?.down || 0;
-          const mon = batchSummary[c.email] || {};
+          const mon = hasValidMonitorSummary ? (batchSummary[c.email] || null) : null;
           const r = {
             email: c.email || '',
             group: c.group || '',
@@ -879,11 +1011,15 @@
             lifetimeDown: curDown,
             lifetimeTotal: curUp + curDown,
             windowCount: 0,
-            todayTotal: (mon.todayUp || 0) + (mon.todayDown || 0),
-            activeIpCount: mon.activeIpCount || 0,
-            ipCount: mon.ipCount || 0,
-            domainCount: mon.domainCount || 0,
-            online: Boolean(mon.online),
+            todayTotal: mon ? ((mon.todayUp || 0) + (mon.todayDown || 0)) : null,
+            dailyLimitBytes: mon ? Number(mon.dailyLimitBytes || 0) : 0,
+            dailyLimitSource: mon ? (mon.dailyLimitSource || '') : '',
+            pausedByDailyQuota: mon ? Boolean(mon.pausedByDailyQuota) : false,
+            activeIpCount: mon ? (mon.activeIpCount || 0) : null,
+            ipCount: mon ? (mon.ipCount || 0) : null,
+            domainCount: mon ? (mon.domainCount || 0) : null,
+            online: mon ? Boolean(mon.online) : false,
+            hasMonitor: Boolean(mon),
             error: '',
           };
           if (c.email) {
@@ -911,12 +1047,16 @@
           return r;
         }, signal);
 
-        uiState.statusText = `已加载 ${rows.length} 个客户端${hasMonitorSummary ? '（已同步 3x-ui 原生归档 + xui-monitor）' : '（未配置监控服务 URL，仅显示面板历史）'}`;
-        if (uiState.tab === 'overview') renderActiveTab();
+        lastLoadedAt = Date.now();
+        uiState.statusText = `已加载 ${rows.length} 个客户端${hasValidMonitorSummary ? '（已同步 3x-ui 原生归档 + xui-monitor）' : '（未配置监控服务 URL，仅显示面板历史）'} · ${new Date(lastLoadedAt).toLocaleTimeString()}`;
+        if (uiState.tab === 'overview') renderOverviewTab();
       } catch (err) {
         if (err?.name === 'AbortError') return;
         uiState.statusText = '加载失败: ' + (err?.message || err);
-        if (uiState.tab === 'overview') renderActiveTab();
+        if (uiState.tab === 'overview') renderOverviewTab();
+      } finally {
+        isLoadingOverview = false;
+        setRefreshBtnBusy(false);
       }
     }
 
@@ -933,6 +1073,7 @@
           if (uiState.qf === 'today' && (r.todayTotal || 0) <= 0 && !r.online) return false;
           if (uiState.qf === 'activeMultiIp' && (r.activeIpCount || 0) < 2) return false;
           if (uiState.qf === 'multiIp' && (r.ipCount || 0) < 2) return false;
+          if (uiState.qf === 'pausedDaily' && !r.pausedByDailyQuota) return false;
           if (uiState.qf === 'disabled' && r.enable) return false;
           if (uiState.qf === 'quota80') {
             if (!r.limit || (r.currentTotal / r.limit) < 0.8) return false;
@@ -956,6 +1097,16 @@
 
     function renderOverviewTab() {
       const groups = [...new Set(rows.map((r) => r.group).filter(Boolean))];
+      const existingDyn = document.getElementById('xm-ov-dynamic');
+      const existingProg = document.getElementById('xm-ov-progress');
+      const existingGroupSel = document.getElementById('xm-group');
+      if (existingDyn && existingProg && existingGroupSel) {
+        existingProg.textContent = uiState.statusText;
+        existingGroupSel.innerHTML = `<option value="">全部分组</option>${groups.map((g) => `<option value="${esc(g)}" ${uiState.group === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}`;
+        renderOverviewDynamic();
+        return;
+      }
+
       bodyEl.innerHTML = `
         <div style="font-size:12px;color:var(--xm-muted);margin-bottom:8px" id="xm-ov-progress">${esc(uiState.statusText)}</div>
         <div class="xm-toolbar">
@@ -1000,16 +1151,29 @@
       const sumCur = list.reduce((s, r) => s + r.currentTotal, 0);
       const sumToday = list.reduce((s, r) => s + (r.todayTotal || 0), 0);
       const winMin = Math.max(1, Math.round((batchActiveWindowSec || 180) / 60));
+      const todayLabel = hasValidMonitorSummary ? fmtBytes(sumToday) : '—';
 
       container.innerHTML = `
+        ${monitorFetchError ? `
+          <div style="padding:9px 12px;border-radius:9px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.12);color:#ef4444;font-size:12.5px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>⚠ xui-monitor 连接异常（${esc(monitorFetchError)}），为保证准确性，今日流量/IP/域名显示为 —，请检查监控配置或点击重试</span>
+            <button type="button" class="xm-btn sm" id="xm-retry-mon">↻ 重试</button>
+          </div>
+        ` : ''}
+        ${panelFetchWarning ? `
+          <div style="padding:9px 12px;border-radius:9px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#d97706;font-size:12.5px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>ℹ ${esc(panelFetchWarning)}</span>
+            <button type="button" class="xm-btn sm" onclick="location.reload()">刷新网页重登</button>
+          </div>
+        ` : ''}
         <div class="xm-summary">
           <div class="xm-kpi"><div class="xm-kpi-label">筛选客户端</div><div class="xm-kpi-val">${list.length} / ${rows.length}</div></div>
           <div class="xm-kpi"><div class="xm-kpi-label">历史累计合计</div><div class="xm-kpi-val">${fmtBytes(sumLife)}</div></div>
-          <div class="xm-kpi"><div class="xm-kpi-label">今日流量合计</div><div class="xm-kpi-val">${fmtBytes(sumToday)}</div></div>
+          <div class="xm-kpi"><div class="xm-kpi-label">今日流量合计</div><div class="xm-kpi-val">${todayLabel}</div></div>
           <div class="xm-kpi clickable" id="xm-kpi-active-ips" title="点击查看当前节点同时在用 IP 分布">
             <div class="xm-kpi-label">当前同时使用 IP (近 ${winMin} 分)</div>
-            <div class="xm-kpi-val" style="color:${batchActiveUniqueIps > 0 ? '#10b981' : 'var(--xm-text)'}">
-              ${batchActiveUniqueIps} <span style="font-size:12px;font-weight:500;color:var(--xm-muted)">${uiState.showActiveIpPanel ? '▾ 收起' : '▸ 明细'}</span>
+            <div class="xm-kpi-val" style="color:${hasValidMonitorSummary && batchActiveUniqueIps > 0 ? '#10b981' : 'var(--xm-text)'}">
+              ${hasValidMonitorSummary ? batchActiveUniqueIps : '—'} <span style="font-size:12px;font-weight:500;color:var(--xm-muted)">${uiState.showActiveIpPanel ? '▾ 收起' : '▸ 明细'}</span>
             </div>
           </div>
         </div>
@@ -1057,6 +1221,7 @@
           <button type="button" class="xm-pill ${uiState.qf === 'today' ? 'active' : ''}" data-qf="today">仅今日活跃</button>
           <button type="button" class="xm-pill ${uiState.qf === 'activeMultiIp' ? 'active' : ''}" data-qf="activeMultiIp">当前多 IP (≥2)</button>
           <button type="button" class="xm-pill ${uiState.qf === 'quota80' ? 'active' : ''}" data-qf="quota80">配额 ≥ 80%</button>
+          <button type="button" class="xm-pill ${uiState.qf === 'pausedDaily' ? 'active' : ''}" data-qf="pausedDaily">日限已暂停</button>
           <button type="button" class="xm-pill ${uiState.qf === 'multiIp' ? 'active' : ''}" data-qf="multiIp">历史多 IP (≥2)</button>
           <button type="button" class="xm-pill ${uiState.qf === 'disabled' ? 'active' : ''}" data-qf="disabled">已停用</button>
         </div>
@@ -1070,7 +1235,7 @@
                 <th>状态</th>
                 <th>历史总流量 (↑/↓)</th>
                 <th>当前周期 / 限额</th>
-                <th>今日</th>
+                <th>今日 / 日限</th>
                 <th>IP (当前/历史) · 域名</th>
                 <th>操作</th>
               </tr>
@@ -1082,18 +1247,20 @@
                     <div><strong>${esc(r.email)}</strong> ${aliases[r.email] ? `<span class="xm-tag">${esc(aliases[r.email])}</span>` : ''}</div>
                   </td>
                   <td>${r.group ? `<span class="xm-tag">${esc(r.group)}</span>` : '—'}</td>
-                  <td>${r.enable ? '<span class="xm-tag ok">启用</span>' : '<span class="xm-tag off">停用</span>'}</td>
+                  <td>${r.pausedByDailyQuota ? '<span class="xm-tag off">日限暂停</span>' : (r.enable ? '<span class="xm-tag ok">启用</span>' : '<span class="xm-tag off">停用</span>')}</td>
                   <td class="xm-num">
                     <div><b>${fmtBytes(r.lifetimeTotal)}</b></div>
                     <div style="font-size:11px;color:var(--xm-muted)">↑${fmtBytes(r.lifetimeUp)} ↓${fmtBytes(r.lifetimeDown)}</div>
                   </td>
                   <td class="xm-num">${fmtBytes(r.currentTotal)} / ${r.limit > 0 ? fmtBytes(r.limit) : '∞'}</td>
-                  <td class="xm-num">${fmtBytes(r.todayTotal)}</td>
+                  <td class="xm-num">${r.hasMonitor ? (r.dailyLimitBytes > 0 ? `${fmtBytes(r.todayTotal)} / ${fmtBytes(r.dailyLimitBytes)}` : fmtBytes(r.todayTotal)) : '—'}</td>
                   <td class="xm-num">
-                    <span class="xm-tag ${r.activeIpCount >= 2 ? 'warn' : r.activeIpCount > 0 ? 'ok' : ''}">${r.activeIpCount || 0}</span>/${r.ipCount} IP · ${r.domainCount} 域
+                    ${r.hasMonitor
+                      ? `<span class="xm-tag ${r.activeIpCount >= 2 ? 'warn' : r.activeIpCount > 0 ? 'ok' : ''}">${r.activeIpCount || 0}</span>/${r.ipCount} IP · ${r.domainCount} 域`
+                      : '—'}
                   </td>
                   <td style="white-space:nowrap">
-                    <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
+                    <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}" ${panelFetchWarning ? 'disabled title="面板会话过期，请刷新网页重登后再改流量"' : ''}>⚙ 设流量</button>
                     <button type="button" class="xm-btn sm" data-alias-email="${esc(r.email)}" title="设置本地备注(仅保存在当前浏览器)">🏷 备注</button>
                     <button type="button" class="xm-btn sm primary" data-open-detail="${esc(r.email)}">📈 监控</button>
                   </td>
@@ -1107,23 +1274,26 @@
           ${list.map((r) => `
             <div class="xm-card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
-                <div><strong>${esc(r.email)}</strong> ${aliases[r.email] ? `<span class="xm-tag">${esc(aliases[r.email])}</span>` : ''}</div>
+                <div><strong>${esc(r.email)}</strong> ${aliases[r.email] ? `<span class="xm-tag">${esc(aliases[r.email])}</span>` : ''} ${r.pausedByDailyQuota ? '<span class="xm-tag off">日限暂停</span>' : ''}</div>
                 <div style="display:flex;gap:5px;flex-wrap:wrap">
-                  <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}">⚙ 设流量</button>
+                  <button type="button" class="xm-btn sm" data-edit-email="${esc(r.email)}" ${panelFetchWarning ? 'disabled' : ''}>⚙ 设流量</button>
                   <button type="button" class="xm-btn sm" data-alias-email="${esc(r.email)}">🏷 备注</button>
                   <button type="button" class="xm-btn sm primary" data-open-detail="${esc(r.email)}">📈 监控</button>
                 </div>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;font-size:12px">
                 <div>历史: <b>${fmtBytes(r.lifetimeTotal)}</b></div>
-                <div>今日: <b>${fmtBytes(r.todayTotal)}</b></div>
+                <div>今日: <b>${r.hasMonitor ? (r.dailyLimitBytes > 0 ? `${fmtBytes(r.todayTotal)} / ${fmtBytes(r.dailyLimitBytes)}` : fmtBytes(r.todayTotal)) : '—'}</b></div>
                 <div>当前: ${fmtBytes(r.currentTotal)} / ${r.limit > 0 ? fmtBytes(r.limit) : '∞'}</div>
-                <div>行为: <span class="xm-tag ${r.activeIpCount >= 2 ? 'warn' : r.activeIpCount > 0 ? 'ok' : ''}">${r.activeIpCount || 0} 在用</span> / ${r.ipCount} IP · ${r.domainCount} 域</div>
+                <div>行为: ${r.hasMonitor ? `<span class="xm-tag ${r.activeIpCount >= 2 ? 'warn' : r.activeIpCount > 0 ? 'ok' : ''}">${r.activeIpCount || 0} 在用</span> / ${r.ipCount} IP · ${r.domainCount} 域` : '—'}</div>
               </div>
             </div>
           `).join('')}
         </div>
       `;
+
+      const retryMonBtn = document.getElementById('xm-retry-mon');
+      if (retryMonBtn) retryMonBtn.onclick = () => void loadOverviewData();
 
       const kpiActive = document.getElementById('xm-kpi-active-ips');
       if (kpiActive) kpiActive.onclick = () => { uiState.showActiveIpPanel = !uiState.showActiveIpPanel; renderOverviewDynamic(); };
@@ -1731,6 +1901,7 @@
         try {
           await monitorGet('/api/clients/batch-summary');
           st.innerHTML = '<span style="color:#10b981;font-weight:600">✓ 连接并鉴权成功！</span>';
+          void loadOverviewData();
         } catch (err) {
           st.innerHTML = `<span style="color:#ef4444">✗ 连接失败：${esc(err.message)}</span>`;
         }
@@ -1791,12 +1962,20 @@
     fab.onclick = () => {
       syncThemeClass();
       backdrop.classList.add('open');
-      if (!rows.length) void loadOverviewData();
-      else renderActiveTab();
+      renderActiveTab();
+      if (!isLoadingOverview && (!rows.length || !lastLoadedAt || (Date.now() - lastLoadedAt > 15000))) {
+        void loadOverviewData();
+      }
     };
     document.getElementById('xm-close').onclick = () => backdrop.classList.remove('open');
     backdrop.onclick = (e) => { if (e.target === backdrop) backdrop.classList.remove('open'); };
-    document.getElementById('xm-refresh-all').onclick = () => void loadOverviewData();
+    document.getElementById('xm-refresh-all').onclick = async () => {
+      if (uiState.tab === 'detail') {
+        await Promise.all([loadOverviewData(), renderDetailTab()]);
+      } else {
+        await loadOverviewData();
+      }
+    };
 
     document.getElementById('xm-open-web').onclick = () => {
       const { url } = getMonitorCfg();

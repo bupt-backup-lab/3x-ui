@@ -1,0 +1,719 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// PanelClient is the subset of XUIClient needed for daily quota enforcement.
+type PanelClient interface {
+	BulkDisable(ctx context.Context, emails []string) (*BulkSetEnableResult, error)
+	BulkEnable(ctx context.Context, emails []string) (*BulkSetEnableResult, error)
+}
+
+type QuotaRule struct {
+	ScopeType  string `json:"scopeType"` // "group" | "client"
+	ScopeKey   string `json:"scopeKey"`
+	LimitBytes int64  `json:"limitBytes"`
+	UpdatedAt  int64  `json:"updatedAt"`
+}
+
+type DailyQuotaPauseRow struct {
+	Email      string `json:"email"`
+	PausedDate string `json:"pausedDate"`
+	UsedBytes  int64  `json:"usedBytes"`
+	LimitBytes int64  `json:"limitBytes"`
+	PausedAt   int64  `json:"pausedAt"`
+}
+
+type QuotaConfigResponse struct {
+	MasterEnabled          bool                 `json:"masterEnabled"`
+	Enabled                bool                 `json:"enabled"`
+	DefaultDailyQuotaBytes int64                `json:"defaultDailyQuotaBytes"`
+	GroupRules             []QuotaRule          `json:"groupRules"`
+	ClientRules            []QuotaRule          `json:"clientRules"`
+	ActivePauses           []DailyQuotaPauseRow `json:"activePauses"`
+}
+
+type SubNoticeRow struct {
+	ScopeType string `json:"scopeType"` // "global" | "group" | "client"
+	ScopeKey  string `json:"scopeKey"`
+	Title     string `json:"title"`
+	Content   string `json:"content"`
+	Enabled   bool   `json:"enabled"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+type PublicNoticeItem struct {
+	Scope     string `json:"scope"`
+	Title     string `json:"title"`
+	Content   string `json:"content"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+type PublicSubInfoResponse struct {
+	Found              bool               `json:"found"`
+	Group              string             `json:"group,omitempty"`
+	TodayUp            int64              `json:"todayUp"`
+	TodayDown          int64              `json:"todayDown"`
+	TodayBytes         int64              `json:"todayBytes"`
+	DailyLimitBytes    int64              `json:"dailyLimitBytes"`
+	DailyLimitSource   string             `json:"dailyLimitSource,omitempty"`
+	Enabled            bool               `json:"enabled"`
+	PausedByDailyQuota bool               `json:"pausedByDailyQuota"`
+	PausedDate         string             `json:"pausedDate,omitempty"`
+	ResetAt            int64              `json:"resetAt"`
+	Timezone           string             `json:"timezone"`
+	Notices            []PublicNoticeItem `json:"notices"`
+}
+
+type QuotaContext struct {
+	Enabled           bool
+	DefaultLimitBytes int64
+	GroupRules        map[string]int64
+	ClientRules       map[string]int64
+	Pauses            map[string]DailyQuotaPauseRow
+}
+
+func (q *QuotaContext) Resolve(email, group string) (int64, string) {
+	if q == nil {
+		return 0, ""
+	}
+	if v, ok := q.ClientRules[email]; ok {
+		return v, "client"
+	}
+	if group != "" {
+		if v, ok := q.GroupRules[group]; ok {
+			return v, "group"
+		}
+	}
+	if q.DefaultLimitBytes > 0 {
+		return q.DefaultLimitBytes, "default"
+	}
+	return 0, ""
+}
+
+type ReconcileResult struct {
+	Reenabled []string
+	Disabled  []string
+}
+
+func (s *Store) SeedDailyQuotaDefaults(defaultBytes int64) error {
+	if defaultBytes < 0 {
+		return nil
+	}
+	now := time.Now().Unix()
+	if _, err := s.db.Exec(
+		`INSERT OR IGNORE INTO monitor_settings (key, value, updated_at) VALUES ('default_daily_quota_bytes', ?, ?)`,
+		strconv.FormatInt(defaultBytes, 10),
+		now,
+	); err != nil {
+		return err
+	}
+	if defaultBytes > 0 {
+		if _, err := s.db.Exec(
+			`INSERT OR IGNORE INTO monitor_settings (key, value, updated_at) VALUES ('daily_quota_enabled', '1', ?)`,
+			now,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) loadQuotaContext() (*QuotaContext, error) {
+	qctx := &QuotaContext{
+		Enabled:     false,
+		GroupRules:  make(map[string]int64),
+		ClientRules: make(map[string]int64),
+		Pauses:      make(map[string]DailyQuotaPauseRow),
+	}
+
+	sRows, err := s.db.Query(`SELECT key, value FROM monitor_settings WHERE key IN ('daily_quota_enabled', 'default_daily_quota_bytes')`)
+	if err != nil {
+		return qctx, err
+	}
+	for sRows.Next() {
+		var k, v string
+		if sRows.Scan(&k, &v) == nil {
+			switch k {
+			case "daily_quota_enabled":
+				qctx.Enabled = v == "1" || strings.EqualFold(v, "true")
+			case "default_daily_quota_bytes":
+				if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n >= 0 {
+					qctx.DefaultLimitBytes = n
+				}
+			}
+		}
+	}
+	_ = sRows.Close()
+
+	rRows, err := s.db.Query(`SELECT scope_type, scope_key, limit_bytes FROM daily_quota_rules`)
+	if err != nil {
+		return qctx, err
+	}
+	for rRows.Next() {
+		var st, sk string
+		var lb int64
+		if rRows.Scan(&st, &sk, &lb) == nil {
+			if lb < 0 {
+				lb = 0
+			}
+			switch st {
+			case "group":
+				qctx.GroupRules[sk] = lb
+			case "client":
+				qctx.ClientRules[sk] = lb
+			}
+		}
+	}
+	_ = rRows.Close()
+
+	pRows, err := s.db.Query(`SELECT email, paused_date, used_bytes, limit_bytes, paused_at FROM daily_quota_pauses`)
+	if err != nil {
+		return qctx, err
+	}
+	for pRows.Next() {
+		var p DailyQuotaPauseRow
+		if pRows.Scan(&p.Email, &p.PausedDate, &p.UsedBytes, &p.LimitBytes, &p.PausedAt) == nil {
+			qctx.Pauses[p.Email] = p
+		}
+	}
+	_ = pRows.Close()
+	return qctx, nil
+}
+
+func (s *Store) GetQuotaConfig(masterEnabled bool) (*QuotaConfigResponse, error) {
+	qctx, err := s.loadQuotaContext()
+	if err != nil {
+		return nil, err
+	}
+	resp := &QuotaConfigResponse{
+		MasterEnabled:          masterEnabled,
+		Enabled:                qctx.Enabled,
+		DefaultDailyQuotaBytes: qctx.DefaultLimitBytes,
+		GroupRules:             []QuotaRule{},
+		ClientRules:            []QuotaRule{},
+		ActivePauses:           []DailyQuotaPauseRow{},
+	}
+
+	rRows, err := s.db.Query(`SELECT scope_type, scope_key, limit_bytes, updated_at FROM daily_quota_rules ORDER BY scope_type ASC, scope_key ASC`)
+	if err != nil {
+		return nil, err
+	}
+	for rRows.Next() {
+		var r QuotaRule
+		if rRows.Scan(&r.ScopeType, &r.ScopeKey, &r.LimitBytes, &r.UpdatedAt) == nil {
+			if r.ScopeType == "group" {
+				resp.GroupRules = append(resp.GroupRules, r)
+			} else if r.ScopeType == "client" {
+				resp.ClientRules = append(resp.ClientRules, r)
+			}
+		}
+	}
+	_ = rRows.Close()
+
+	for _, p := range qctx.Pauses {
+		resp.ActivePauses = append(resp.ActivePauses, p)
+	}
+	sort.Slice(resp.ActivePauses, func(i, j int) bool {
+		if resp.ActivePauses[i].PausedAt != resp.ActivePauses[j].PausedAt {
+			return resp.ActivePauses[i].PausedAt > resp.ActivePauses[j].PausedAt
+		}
+		return resp.ActivePauses[i].Email < resp.ActivePauses[j].Email
+	})
+	return resp, nil
+}
+
+func (s *Store) SetQuotaSettings(enabled *bool, defaultLimitBytes *int64) error {
+	now := time.Now().Unix()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`INSERT INTO monitor_settings (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	if enabled != nil {
+		val := "0"
+		if *enabled {
+			val = "1"
+		}
+		if _, err := stmt.Exec("daily_quota_enabled", val, now); err != nil {
+			return err
+		}
+	}
+	if defaultLimitBytes != nil {
+		lb := *defaultLimitBytes
+		if lb < 0 {
+			lb = 0
+		}
+		if _, err := stmt.Exec("default_daily_quota_bytes", strconv.FormatInt(lb, 10), now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) UpsertQuotaRule(scopeType, scopeKey string, limitBytes int64) error {
+	scopeType = strings.TrimSpace(scopeType)
+	scopeKey = strings.TrimSpace(scopeKey)
+	if scopeType != "group" && scopeType != "client" {
+		return fmt.Errorf("invalid scopeType %q", scopeType)
+	}
+	if scopeKey == "" {
+		return fmt.Errorf("scopeKey is required")
+	}
+	if limitBytes < 0 {
+		limitBytes = 0
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO daily_quota_rules (scope_type, scope_key, limit_bytes, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(scope_type, scope_key) DO UPDATE SET limit_bytes=excluded.limit_bytes, updated_at=excluded.updated_at`,
+		scopeType, scopeKey, limitBytes, time.Now().Unix(),
+	)
+	return err
+}
+
+func (s *Store) DeleteQuotaRule(scopeType, scopeKey string) error {
+	scopeType = strings.TrimSpace(scopeType)
+	scopeKey = strings.TrimSpace(scopeKey)
+	if scopeType != "group" && scopeType != "client" {
+		return fmt.Errorf("invalid scopeType %q", scopeType)
+	}
+	if scopeKey == "" {
+		return fmt.Errorf("scopeKey is required")
+	}
+	_, err := s.db.Exec(`DELETE FROM daily_quota_rules WHERE scope_type = ? AND scope_key = ?`, scopeType, scopeKey)
+	return err
+}
+
+func (s *Store) ListSubNotices() ([]SubNoticeRow, error) {
+	rows, err := s.db.Query(`SELECT scope_type, scope_key, title, content, enabled, updated_at FROM sub_notices ORDER BY CASE scope_type WHEN 'global' THEN 0 WHEN 'group' THEN 1 ELSE 2 END, scope_key ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := []SubNoticeRow{}
+	for rows.Next() {
+		var r SubNoticeRow
+		var en int
+		if err := rows.Scan(&r.ScopeType, &r.ScopeKey, &r.Title, &r.Content, &en, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		r.Enabled = en != 0
+		list = append(list, r)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) UpsertSubNotice(scopeType, scopeKey, title, content string, enabled bool) error {
+	scopeType = strings.TrimSpace(scopeType)
+	scopeKey = strings.TrimSpace(scopeKey)
+	switch scopeType {
+	case "global":
+		scopeKey = ""
+	case "group", "client":
+		if scopeKey == "" {
+			return fmt.Errorf("scopeKey is required for %s notice", scopeType)
+		}
+	default:
+		return fmt.Errorf("invalid scopeType %q", scopeType)
+	}
+	en := 0
+	if enabled {
+		en = 1
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO sub_notices (scope_type, scope_key, title, content, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(scope_type, scope_key) DO UPDATE SET title=excluded.title, content=excluded.content, enabled=excluded.enabled, updated_at=excluded.updated_at`,
+		scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, time.Now().Unix(),
+	)
+	return err
+}
+
+func (s *Store) DeleteSubNotice(scopeType, scopeKey string) error {
+	scopeType = strings.TrimSpace(scopeType)
+	scopeKey = strings.TrimSpace(scopeKey)
+	if scopeType == "global" {
+		scopeKey = ""
+	}
+	_, err := s.db.Exec(`DELETE FROM sub_notices WHERE scope_type = ? AND scope_key = ?`, scopeType, scopeKey)
+	return err
+}
+
+func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoResponse, error) {
+	subID = strings.TrimSpace(subID)
+	nowLocal := now.In(s.loc)
+	todayStr := nowLocal.Format("2006-01-02")
+	nextMidnight := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day()+1, 0, 0, 0, 0, s.loc).Unix()
+
+	resp := &PublicSubInfoResponse{
+		Found:    false,
+		ResetAt:  nextMidnight,
+		Timezone: s.loc.String(),
+		Notices:  []PublicNoticeItem{},
+	}
+	if subID == "" {
+		return resp, nil
+	}
+
+	rows, err := s.db.Query(`
+		SELECT t.email, t.client_group, t.enabled, COALESCE(d.up, 0), COALESCE(d.down, 0)
+		FROM client_totals t
+		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?
+		WHERE t.sub_id = ?
+		ORDER BY t.email ASC`, todayStr, subID)
+	if err != nil {
+		return nil, err
+	}
+	type subClientRow struct {
+		email     string
+		group     string
+		enabled   bool
+		todayUp   int64
+		todayDown int64
+	}
+	var matched []subClientRow
+	for rows.Next() {
+		var r subClientRow
+		var en int
+		if err := rows.Scan(&r.email, &r.group, &en, &r.todayUp, &r.todayDown); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		r.enabled = en != 0
+		matched = append(matched, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(matched) == 0 {
+		return resp, nil
+	}
+
+	resp.Found = true
+	qctx, _ := s.loadQuotaContext()
+	var maxLimit int64
+	var maxLimitSrc string
+	groupSet := make(map[string]bool)
+	emailSet := make(map[string]bool)
+	for _, r := range matched {
+		resp.TodayUp += r.todayUp
+		resp.TodayDown += r.todayDown
+		if r.enabled {
+			resp.Enabled = true
+		}
+		if r.group != "" {
+			if resp.Group == "" {
+				resp.Group = r.group
+			}
+			groupSet[r.group] = true
+		}
+		emailSet[r.email] = true
+		lim, src := qctx.Resolve(r.email, r.group)
+		if lim > maxLimit {
+			maxLimit = lim
+			maxLimitSrc = src
+		} else if lim > 0 && maxLimit == 0 {
+			maxLimit = lim
+			maxLimitSrc = src
+		}
+		if p, ok := qctx.Pauses[r.email]; ok && p.PausedDate == todayStr {
+			resp.PausedByDailyQuota = true
+			resp.PausedDate = p.PausedDate
+		}
+	}
+	resp.TodayBytes = resp.TodayUp + resp.TodayDown
+	if qctx.Enabled {
+		resp.DailyLimitBytes = maxLimit
+		resp.DailyLimitSource = maxLimitSrc
+	}
+
+	notices, err := s.ListSubNotices()
+	if err == nil {
+		for _, n := range notices {
+			if !n.Enabled || strings.TrimSpace(n.Content) == "" {
+				continue
+			}
+			switch n.ScopeType {
+			case "global":
+				resp.Notices = append(resp.Notices, PublicNoticeItem{
+					Scope: "global", Title: n.Title, Content: n.Content, UpdatedAt: n.UpdatedAt,
+				})
+			case "group":
+				if groupSet[n.ScopeKey] {
+					resp.Notices = append(resp.Notices, PublicNoticeItem{
+						Scope: "group", Title: n.Title, Content: n.Content, UpdatedAt: n.UpdatedAt,
+					})
+				}
+			case "client":
+				if emailSet[n.ScopeKey] {
+					resp.Notices = append(resp.Notices, PublicNoticeItem{
+						Scope: "client", Title: n.Title, Content: n.Content, UpdatedAt: n.UpdatedAt,
+					})
+				}
+			}
+		}
+	}
+	return resp, nil
+}
+
+func (s *Store) markClientsEnabledLocal(emails []string, enabled bool) error {
+	if len(emails) == 0 {
+		return nil
+	}
+	enInt := 0
+	if enabled {
+		enInt = 1
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE client_totals SET enabled = ? WHERE email = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, em := range emails {
+		if _, err := stmt.Exec(enInt, em); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	for _, em := range emails {
+		if st, ok := s.clientCache[em]; ok {
+			st.enabled = enInt
+			s.clientCache[em] = st
+		}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Store) deleteDailyQuotaPauses(emails []string) error {
+	if len(emails) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`DELETE FROM daily_quota_pauses WHERE email = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, em := range emails {
+		if _, err := stmt.Exec(em); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) upsertDailyQuotaPauses(rows []DailyQuotaPauseRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT INTO daily_quota_pauses (email, paused_date, used_bytes, limit_bytes, paused_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(email) DO UPDATE SET
+			paused_date=excluded.paused_date,
+			used_bytes=excluded.used_bytes,
+			limit_bytes=excluded.limit_bytes,
+			paused_at=excluded.paused_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, r := range rows {
+		if _, err := stmt.Exec(r.Email, r.PausedDate, r.UsedBytes, r.LimitBytes, r.PausedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ReconcileDailyQuotas enforces daily traffic limits against 3x-ui:
+//   - Re-enables clients paused on an earlier local date (midnight rollover).
+//   - Re-enables clients paused today if an admin raised/cleared their daily quota.
+//   - Disables enabled clients whose todayUp + todayDown reached their daily limit.
+func (s *Store) ReconcileDailyQuotas(ctx context.Context, now time.Time, masterEnabled bool, panel PanelClient) (*ReconcileResult, error) {
+	res := &ReconcileResult{}
+	if !masterEnabled || panel == nil {
+		return res, nil
+	}
+	qctx, err := s.loadQuotaContext()
+	if err != nil {
+		return res, err
+	}
+	if !qctx.Enabled {
+		return res, nil
+	}
+
+	nowLocal := now.In(s.loc)
+	todayStr := nowLocal.Format("2006-01-02")
+
+	// Load current client state + today's usage from SQLite.
+	type clientDailyRow struct {
+		email     string
+		group     string
+		enabled   bool
+		todayUsed int64
+	}
+	qRows, err := s.db.Query(`
+		SELECT t.email, t.client_group, t.enabled, COALESCE(d.up, 0) + COALESCE(d.down, 0)
+		FROM client_totals t
+		LEFT JOIN daily_traffic d ON d.email = t.email AND d.date = ?`, todayStr)
+	if err != nil {
+		return res, err
+	}
+	clients := make(map[string]clientDailyRow)
+	for qRows.Next() {
+		var r clientDailyRow
+		var en int
+		if err := qRows.Scan(&r.email, &r.group, &en, &r.todayUsed); err != nil {
+			_ = qRows.Close()
+			return res, err
+		}
+		r.enabled = en != 0
+		clients[r.email] = r
+	}
+	if err := qRows.Err(); err != nil {
+		_ = qRows.Close()
+		return res, err
+	}
+	_ = qRows.Close()
+
+	// 1. Collect emails to re-enable: stale-day pauses OR same-day pauses where limit was raised/removed.
+	var toEnable []string
+	for email, pause := range qctx.Pauses {
+		if pause.PausedDate != todayStr {
+			toEnable = append(toEnable, email)
+			continue
+		}
+		c, exists := clients[email]
+		if !exists {
+			toEnable = append(toEnable, email)
+			continue
+		}
+		limit, _ := qctx.Resolve(email, c.group)
+		if limit == 0 || c.todayUsed < limit {
+			toEnable = append(toEnable, email)
+		}
+	}
+	sort.Strings(toEnable)
+
+	if len(toEnable) > 0 {
+		enableRes, err := panel.BulkEnable(ctx, toEnable)
+		if err != nil {
+			return res, fmt.Errorf("bulkEnable failed: %w", err)
+		}
+		skippedMap := make(map[string]string)
+		if enableRes != nil {
+			for _, sk := range enableRes.Skipped {
+				skippedMap[sk.Email] = sk.Reason
+				log.Printf("daily quota re-enable skipped for %s: %s", sk.Email, sk.Reason)
+			}
+		}
+		var enabledOK []string
+		for _, em := range toEnable {
+			if _, skipped := skippedMap[em]; !skipped {
+				enabledOK = append(enabledOK, em)
+				if c, ok := clients[em]; ok {
+					c.enabled = true
+					clients[em] = c
+				}
+			}
+		}
+		// Clear all processed pauses (including skipped depleted/expired/missing clients so we don't loop forever).
+		if err := s.deleteDailyQuotaPauses(toEnable); err != nil {
+			return res, err
+		}
+		_ = s.markClientsEnabledLocal(enabledOK, true)
+		res.Reenabled = enabledOK
+		if len(enabledOK) > 0 {
+			log.Printf("daily quota auto-reenabled %d client(s): %v", len(enabledOK), enabledOK)
+		}
+	}
+
+	// 2. Collect enabled clients whose today's traffic reached their daily limit.
+	var toDisable []string
+	pendingPauses := make(map[string]DailyQuotaPauseRow)
+	for _, c := range clients {
+		if !c.enabled {
+			continue
+		}
+		limit, _ := qctx.Resolve(c.email, c.group)
+		if limit > 0 && c.todayUsed >= limit {
+			toDisable = append(toDisable, c.email)
+			pendingPauses[c.email] = DailyQuotaPauseRow{
+				Email:      c.email,
+				PausedDate: todayStr,
+				UsedBytes:  c.todayUsed,
+				LimitBytes: limit,
+				PausedAt:   now.Unix(),
+			}
+		}
+	}
+	sort.Strings(toDisable)
+
+	if len(toDisable) > 0 {
+		disableRes, err := panel.BulkDisable(ctx, toDisable)
+		if err != nil {
+			return res, fmt.Errorf("bulkDisable failed: %w", err)
+		}
+		skippedMap := make(map[string]string)
+		if disableRes != nil {
+			for _, sk := range disableRes.Skipped {
+				skippedMap[sk.Email] = sk.Reason
+				log.Printf("daily quota disable skipped for %s: %s", sk.Email, sk.Reason)
+			}
+		}
+		var disabledOK []string
+		var pauseRows []DailyQuotaPauseRow
+		for _, em := range toDisable {
+			if reason, skipped := skippedMap[em]; skipped && strings.Contains(strings.ToLower(reason), "not found") {
+				continue
+			}
+			disabledOK = append(disabledOK, em)
+			pauseRows = append(pauseRows, pendingPauses[em])
+		}
+		if err := s.upsertDailyQuotaPauses(pauseRows); err != nil {
+			return res, err
+		}
+		_ = s.markClientsEnabledLocal(disabledOK, false)
+		res.Disabled = disabledOK
+		if len(disabledOK) > 0 {
+			log.Printf("daily quota auto-disabled %d client(s) on %s: %v", len(disabledOK), todayStr, disabledOK)
+		}
+	}
+
+	return res, nil
+}

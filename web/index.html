@@ -391,6 +391,23 @@
     .card.clickable-card { cursor: pointer; transition: border-color .15s, transform .12s; }
     .card.clickable-card:hover { border-color: var(--accent); }
 
+    .policy-box {
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 12px;
+    }
+    .policy-box h4 { margin: 0 0 8px; font-size: 13.5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .policy-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .policy-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .policy-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card);
+    }
+    .code-pre {
+      font-family: var(--mono); font-size: 11.5px; background: var(--bg); color: var(--text-2);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto;
+      white-space: pre; line-height: 1.5; margin: 6px 0 0;
+    }
+
     /* Toast */
     .toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
@@ -419,10 +436,11 @@
       <div class="brand">
         <span class="brand-dot" id="liveDot"></span>
         <h1>3x-ui 流量与行为监控</h1>
-        <span class="sub-tag">只读监控</span>
+        <span class="sub-tag" id="verTag">日限额 &amp; 公告版</span>
       </div>
       <div class="toolbar">
         <select id="dateSelect" title="选择统计日期"></select>
+        <button id="policyBtn" class="primary" title="管理每日流量限额与订阅页分组公告">🛡 日限额与公告</button>
         <button id="refreshBtn" title="立即刷新">↻ 刷新</button>
         <button id="autoBtn" class="ghost" title="每15秒自动刷新">⏱ 自动: 开</button>
         <button id="themeBtn" class="ghost" title="切换亮色/暗色主题">🌙 主题</button>
@@ -502,6 +520,7 @@
           <button class="pill" data-qf="activeMultiIp">当前多 IP (≥2)</button>
           <button class="pill" data-qf="active">今日有流量</button>
           <button class="pill" data-qf="quota80">配额 ≥ 80%</button>
+          <button class="pill" data-qf="pausedDaily">日限已暂停</button>
           <button class="pill" data-qf="disabled">已禁用</button>
         </div>
       </div>
@@ -551,6 +570,27 @@
     </div>
   </div>
 
+  <!-- Policy & Sub Notice Drawer -->
+  <div class="drawer-backdrop" id="policyBackdrop">
+    <div class="drawer" role="dialog" aria-modal="true">
+      <div class="drawer-head">
+        <div>
+          <div class="client-main">
+            <strong style="font-size:16px">🛡 日限额防滥用 &amp; 订阅页通知管理</strong>
+            <span class="badge accent" id="policyStatusBadge">加载中</span>
+          </div>
+          <div class="client-sub">月度 100GB 重置由 3x-ui 原生控制；此处管理每日上限（次日 00:00 自动恢复）及订阅页分组通知</div>
+        </div>
+        <button id="policyCloseBtn" class="sm">✕ 关闭</button>
+      </div>
+      <div class="tabs" id="policyTabs">
+        <button class="tab active" data-ptab="quota">⏱ 每日流量限额</button>
+        <button class="tab" data-ptab="notices">📢 订阅页通知公告</button>
+      </div>
+      <div class="drawer-body" id="policyBody"></div>
+    </div>
+  </div>
+
   <div class="chart-tooltip" id="chartTooltip"></div>
   <div class="toast" id="toast"></div>
 
@@ -591,6 +631,10 @@
       domainTag: '',
       domainQuery: '',
       theme: 'dark',
+      policyTab: 'quota',
+      policyPrefillClient: '',
+      policyConfig: null,
+      noticesList: [],
     };
 
     let autoTimer = null;
@@ -1031,6 +1075,7 @@
         if (state.quickFilter === 'online' && !c.online) return false;
         if (state.quickFilter === 'activeMultiIp' && (c.activeIpCount || 0) < 2) return false;
         if (state.quickFilter === 'active' && !c.online && ((c.todayUp || 0) + (c.todayDown || 0)) <= 0) return false;
+        if (state.quickFilter === 'pausedDaily' && !c.pausedByDailyQuota) return false;
         if (state.quickFilter === 'disabled' && c.enabled) return false;
         if (state.quickFilter === 'quota80') {
           if (!c.quotaTotal || c.quotaTotal <= 0) return false;
@@ -1068,6 +1113,26 @@
       `;
     }
 
+    function dailyLimitBlock(c) {
+      const today = (c.todayUp || 0) + (c.todayDown || 0);
+      const lim = Number(c.dailyLimitBytes || 0);
+      const srcLabel = c.dailyLimitSource === 'client' ? '单独' : c.dailyLimitSource === 'group' ? '组' : c.dailyLimitSource === 'default' ? '默认' : '';
+      if (!lim || lim <= 0) {
+        return `
+          <div><strong>${fmtBytes(today)}</strong></div>
+          <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span></div>
+          ${c.dailyLimitSource === 'client' ? '<div class="client-sub"><span class="badge muted">日限: 不限(单独)</span></div>' : ''}
+        `;
+      }
+      const pct = Math.min(100, Math.round((today / lim) * 100));
+      const cls = pct >= 100 ? 'err' : pct >= 80 ? 'warn' : '';
+      return `
+        <div><strong>${fmtBytes(today)}</strong> <span class="muted">/ ${fmtBytes(lim)} (${pct}%)</span>${srcLabel ? ` <span class="badge muted" style="font-size:10.5px">${srcLabel}</span>` : ''}</div>
+        <div class="quota-bar"><div class="quota-fill ${cls}" style="width:${pct}%"></div></div>
+        <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span></div>
+      `;
+    }
+
     function renderClients() {
       const list = filteredClients();
       $('clientCountBadge').textContent = `${list.length}`;
@@ -1079,7 +1144,6 @@
       }
 
       $('clientTbody').innerHTML = list.map(c => {
-        const today = (c.todayUp || 0) + (c.todayDown || 0);
         return `
           <tr class="clickable" data-email="${esc(c.email)}">
             <td>
@@ -1087,14 +1151,11 @@
                 <span class="dot ${c.online ? 'on' : 'off'}" title="${c.online ? '当前在线' : '离线'}"></span>
                 <span class="client-email">${esc(c.email)}</span>
                 ${c.group ? `<span class="badge accent">${esc(c.group)}</span>` : ''}
-                ${c.enabled === false ? `<span class="badge err">已禁用</span>` : ''}
+                ${c.pausedByDailyQuota ? `<span class="badge err" title="今日触发日限额自动暂停，次日0点恢复">日限暂停</span>` : (c.enabled === false ? `<span class="badge err">已禁用</span>` : '')}
               </div>
               ${c.comment ? `<div class="client-sub">${esc(c.comment)}</div>` : ''}
             </td>
-            <td class="mono">
-              <div><strong>${fmtBytes(today)}</strong></div>
-              <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span></div>
-            </td>
+            <td class="mono">${dailyLimitBlock(c)}</td>
             <td>${quotaBlock(c)}</td>
             <td>${fmtExpiry(c.expiryTime)}</td>
             <td class="mono">
@@ -1103,13 +1164,19 @@
             </td>
             <td class="mono">${c.domainCount || 0}</td>
             <td class="mono muted">${fmtTime(c.lastOnline)}</td>
-            <td><button class="sm" data-open="${esc(c.email)}">详情 →</button></td>
+            <td>
+              <div style="display:flex;gap:5px;flex-wrap:nowrap">
+                <button class="sm" data-set-daily="${esc(c.email)}" title="单独调整该客户端每日流量限额">⚙ 日限</button>
+                <button class="sm" data-open="${esc(c.email)}">详情 →</button>
+              </div>
+            </td>
           </tr>
         `;
       }).join('');
 
       $('clientMobileCards').innerHTML = list.map(c => {
         const today = (c.todayUp || 0) + (c.todayDown || 0);
+        const lim = Number(c.dailyLimitBytes || 0);
         return `
           <div class="m-card" data-email="${esc(c.email)}">
             <div class="m-card-top">
@@ -1117,15 +1184,20 @@
                 <span class="dot ${c.online ? 'on' : 'off'}"></span>
                 <strong>${esc(c.email)}</strong>
                 ${c.group ? `<span class="badge accent">${esc(c.group)}</span>` : ''}
+                ${c.pausedByDailyQuota ? `<span class="badge err">日限暂停</span>` : (c.enabled === false ? `<span class="badge err">已禁用</span>` : '')}
               </div>
               <span class="badge ${c.activeIpCount >= 2 ? 'warn' : c.activeIpCount > 0 ? 'ok' : 'muted'}">${c.activeIpCount || 0} 在用 / ${c.ipCount || 0} IP · ${c.domainCount || 0} 域</span>
             </div>
             ${c.comment ? `<div class="client-sub">${esc(c.comment)}</div>` : ''}
             <div class="m-card-grid">
-              <div><span class="muted">今日:</span> <strong class="mono">${fmtBytes(today)}</strong></div>
+              <div><span class="muted">今日:</span> <strong class="mono">${fmtBytes(today)}</strong>${lim > 0 ? ` <span class="muted mono">/ ${fmtBytes(lim)}</span>` : ''}</div>
               <div><span class="muted">总计:</span> <span class="mono">${fmtBytes((c.totalUp || 0) + (c.totalDown || 0))}</span></div>
               <div><span class="muted">到期:</span> ${fmtExpiry(c.expiryTime)}</div>
               <div><span class="muted">在线:</span> <span class="mono">${fmtTime(c.lastOnline)}</span></div>
+            </div>
+            <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:6px">
+              <button class="sm" data-set-daily="${esc(c.email)}">⚙ 设日限</button>
+              <button class="sm" data-open="${esc(c.email)}">详情 →</button>
             </div>
           </div>
         `;
@@ -1145,11 +1217,14 @@
         $('dOnlineDot').className = 'dot ' + (detail.online ? 'on' : 'off');
         $('dTitle').textContent = detail.email;
         $('dGroupBadge').innerHTML = detail.group ? `<span class="badge accent">${esc(detail.group)}</span>` : '';
-        $('dStateBadge').innerHTML = detail.enabled === false ? `<span class="badge err">已禁用</span>` : `<span class="badge ok">${detail.online ? '在线' : '已启用'}</span>`;
+        $('dStateBadge').innerHTML = detail.pausedByDailyQuota
+          ? `<span class="badge err">日限已暂停</span>`
+          : (detail.enabled === false ? `<span class="badge err">已禁用</span>` : `<span class="badge ok">${detail.online ? '在线' : '已启用'}</span>`);
         const tot = (detail.totalUp || 0) + (detail.totalDown || 0);
         const activeCount = Number(detail.activeIpCount || (detail.activeIps || []).length || 0);
         const histCount = (detail.ips || []).length;
-        $('dSummary').textContent = `总计 ${fmtBytes(tot)} (↑ ${fmtBytes(detail.totalUp)} / ↓ ${fmtBytes(detail.totalDown)}) · 当前在用 ${activeCount} IP · 历史 ${histCount} IP · 最近在线 ${fmtTime(detail.lastOnline)}${detail.comment ? ' · ' + detail.comment : ''}`;
+        const dailyLimitPart = detail.dailyLimitBytes > 0 ? ` · 日限 ${fmtBytes(detail.dailyLimitBytes)}` : '';
+        $('dSummary').textContent = `总计 ${fmtBytes(tot)} (↑ ${fmtBytes(detail.totalUp)} / ↓ ${fmtBytes(detail.totalDown)})${dailyLimitPart} · 当前在用 ${activeCount} IP · 历史 ${histCount} IP · 最近在线 ${fmtTime(detail.lastOnline)}${detail.comment ? ' · ' + detail.comment : ''}`;
         const ipTabBtn = $('dTabIps');
         if (ipTabBtn) ipTabBtn.textContent = `连接 IP (${activeCount}/${histCount})`;
         await renderDrawerTab();
@@ -1933,11 +2008,420 @@
         openDrawer(jumpEl.dataset.jumpEmail, jumpEl.dataset.jumpTab || 'traffic');
         return;
       }
+      const setDailyBtn = e.target.closest('[data-set-daily]');
+      if (setDailyBtn) {
+        e.stopPropagation();
+        const em = setDailyBtn.dataset.setDaily;
+        if (em) openPolicyDrawer('quota', em);
+        return;
+      }
       const rowEl = e.target.closest('[data-email], [data-open]');
       if (rowEl && !e.target.closest('.drawer')) {
         const email = rowEl.dataset.open || rowEl.dataset.email;
         if (email) openDrawer(email, 'traffic');
       }
+    });
+
+    // ---- Policy & Sub Notice Drawer ----
+    const GB_BYTES = 1024 ** 3;
+    const toGBInput = (bytes) => {
+      const b = Number(bytes || 0);
+      if (b <= 0) return '0';
+      const gb = b / GB_BYTES;
+      return Number.isInteger(gb) ? String(gb) : gb.toFixed(2);
+    };
+    const parseGBToBytes = (raw) => {
+      const n = Number(String(raw ?? '').trim());
+      if (!Number.isFinite(n) || n < 0) return null;
+      return Math.round(n * GB_BYTES);
+    };
+
+    async function openPolicyDrawer(initialTab = 'quota', prefillEmail = '') {
+      state.policyTab = initialTab;
+      state.policyPrefillClient = prefillEmail || '';
+      $('policyBackdrop').classList.add('open');
+      updatePolicyTabsUI();
+      $('policyBody').innerHTML = '<div class="muted" style="padding:20px">正在加载配置...</div>';
+      try {
+        const [qCfg, nRes] = await Promise.all([
+          apiFetch('./api/quota/config'),
+          apiFetch('./api/notices'),
+        ]);
+        state.policyConfig = qCfg;
+        state.noticesList = Array.isArray(nRes?.notices) ? nRes.notices : [];
+        updatePolicyStatusBadge();
+        renderPolicyTab();
+      } catch (e) {
+        if (e.message !== 'AUTH_REQUIRED') {
+          $('policyBody').innerHTML = `<div class="badge err">加载失败: ${esc(e.message)}</div>`;
+        }
+      }
+    }
+
+    function updatePolicyStatusBadge() {
+      const c = state.policyConfig;
+      const b = $('policyStatusBadge');
+      if (!c || !b) return;
+      if (!c.masterEnabled) {
+        b.className = 'badge err';
+        b.textContent = '环境变量已关闭';
+      } else if (!c.enabled) {
+        b.className = 'badge warn';
+        b.textContent = '日限额已关闭（默认）';
+      } else {
+        b.className = 'badge ok';
+        b.textContent = `运行中 · ${(c.activePauses || []).length} 人日限暂停`;
+      }
+    }
+
+    function updatePolicyTabsUI() {
+      document.querySelectorAll('#policyTabs .tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.ptab === state.policyTab);
+      });
+    }
+
+    function renderPolicyTab() {
+      const body = $('policyBody');
+      const groups = (state.overview && Array.isArray(state.overview.availableGroups)) ? state.overview.availableGroups : [];
+      const clients = (state.overview && Array.isArray(state.overview.clients)) ? state.overview.clients : [];
+
+      if (state.policyTab === 'quota') {
+        const cfg = state.policyConfig || { masterEnabled: true, enabled: true, defaultDailyQuotaBytes: 0, groupRules: [], clientRules: [], activePauses: [] };
+        const groupRules = Array.isArray(cfg.groupRules) ? cfg.groupRules : [];
+        const clientRules = Array.isArray(cfg.clientRules) ? cfg.clientRules : [];
+        const pauses = Array.isArray(cfg.activePauses) ? cfg.activePauses : [];
+
+        body.innerHTML = `
+          ${!cfg.masterEnabled ? '<div class="badge err" style="margin-bottom:10px">当前启动参数 DAILY_QUOTA_ENABLED=false，日限额自动停用/恢复已强制关闭</div>' : ''}
+          <div class="policy-box">
+            <h4>
+              <span>1. 全局开关与默认每日限额</span>
+              <button class="sm" id="pReconcileBtn">↻ 立即检查执行</button>
+            </h4>
+            <div class="policy-row">
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+                <input type="checkbox" id="pQuotaEnabled" ${cfg.enabled ? 'checked' : ''} style="width:auto">
+                <span>启用每日限额自动停用 &amp; 次日 00:00 自动恢复</span>
+              </label>
+            </div>
+            <div class="policy-row" style="margin-top:8px">
+              <span class="muted" style="font-size:12.5px">全局默认每日上限 (GB，0 = 不限)：</span>
+              <input id="pDefaultGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultDailyQuotaBytes))}" style="width:110px">
+              <button class="sm primary" id="pSaveSettingsBtn">保存全局设置</button>
+            </div>
+            <div class="client-sub" style="margin-top:6px">优先级：<b>单客户端规则</b>（可设 0 明确放行） &gt; <b>分组规则</b> &gt; <b>全局默认</b>。调用 3x-ui 启停接口需使用 Admin 权限的 API Token。</div>
+          </div>
+
+          <div class="policy-box">
+            <h4><span>2. 按分组批量设置每日限额（如 10 人组设 20 GB）</span></h4>
+            <div class="policy-row">
+              <input id="pGroupKey" list="pGroupDatalist" placeholder="选择或输入分组名..." style="min-width:170px;flex:1">
+              <datalist id="pGroupDatalist">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+              <input id="pGroupGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)" style="width:120px">
+              <span class="muted" style="font-size:12px">GB/天</span>
+              <button class="sm primary" id="pSaveGroupBtn">保存分组规则</button>
+            </div>
+            <div class="policy-list">
+              ${groupRules.length ? groupRules.map(r => `
+                <div class="policy-item">
+                  <div>
+                    <span class="badge accent">${esc(r.scopeKey)}</span>
+                    <span class="mono" style="margin-left:6px"><b>${r.limitBytes > 0 ? fmtBytes(r.limitBytes) + ' / 天' : '0 (明确不限)'}</b></span>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button class="sm" data-edit-qrule="group" data-qkey="${esc(r.scopeKey)}" data-qgb="${esc(toGBInput(r.limitBytes))}">编辑</button>
+                    <button class="sm" data-del-qrule="group" data-qkey="${esc(r.scopeKey)}">删除</button>
+                  </div>
+                </div>
+              `).join('') : '<div class="muted" style="font-size:12px">暂无分组日限额规则</div>'}
+            </div>
+          </div>
+
+          <div class="policy-box">
+            <h4><span>3. 单个 / 批量客户端独立覆盖（优先级高于分组）</span></h4>
+            <div class="policy-row">
+              <input id="pClientKey" list="pClientDatalist" placeholder="输入客户端邮箱（多个用逗号分隔可批量设置）..." value="${esc(state.policyPrefillClient)}" style="min-width:220px;flex:1">
+              <datalist id="pClientDatalist">${clients.map(c => `<option value="${esc(c.email)}">`).join('')}</datalist>
+              <input id="pClientGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)" style="width:120px">
+              <span class="muted" style="font-size:12px">GB/天</span>
+              <button class="sm primary" id="pSaveClientBtn">保存客户端规则</button>
+            </div>
+            <div class="client-sub" style="margin-top:4px">提示：填入 <code>0</code> 表示该账号明确不限流（覆盖所在分组限制）；点右侧「恢复继承」则删掉覆盖规则。</div>
+            <div class="policy-list">
+              ${clientRules.length ? clientRules.map(r => `
+                <div class="policy-item">
+                  <div>
+                    <strong>${esc(r.scopeKey)}</strong>
+                    <span class="mono" style="margin-left:6px"><b>${r.limitBytes > 0 ? fmtBytes(r.limitBytes) + ' / 天' : '0 (明确不限)'}</b></span>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button class="sm" data-edit-qrule="client" data-qkey="${esc(r.scopeKey)}" data-qgb="${esc(toGBInput(r.limitBytes))}">编辑</button>
+                    <button class="sm" data-del-qrule="client" data-qkey="${esc(r.scopeKey)}">恢复继承</button>
+                  </div>
+                </div>
+              `).join('') : '<div class="muted" style="font-size:12px">暂无单客户端覆盖规则（全部继承所属分组或全局默认）</div>'}
+            </div>
+          </div>
+
+          <div class="policy-box">
+            <h4><span>4. 今日因日限额已暂停的客户端 (${pauses.length})</span></h4>
+            <div class="policy-list">
+              ${pauses.length ? pauses.map(p => `
+                <div class="policy-item">
+                  <div>
+                    <span class="badge err">${esc(p.pausedDate)}</span>
+                    <strong style="margin-left:6px">${esc(p.email)}</strong>
+                    <span class="muted mono" style="margin-left:6px;font-size:12px">触发用量 ${fmtBytes(p.usedBytes)} / ${fmtBytes(p.limitBytes)}</span>
+                  </div>
+                  <button class="sm" data-edit-qrule="client" data-qkey="${esc(p.email)}" data-qgb="${esc(toGBInput(p.limitBytes))}">调整限额</button>
+                </div>
+              `).join('') : '<div class="muted" style="font-size:12px">当前没有因日限额暂停的客户端</div>'}
+            </div>
+          </div>
+        `;
+
+        const applyQuotaResp = async (res) => {
+          if (res?.config) state.policyConfig = res.config;
+          updatePolicyStatusBadge();
+          renderPolicyTab();
+          if (res?.reconcileError) {
+            showToast('规则已保存，但同步 3x-ui 启停失败: ' + res.reconcileError);
+          } else {
+            showToast('日限额配置已保存并立即生效');
+          }
+          await loadOverview();
+        };
+
+        $('pSaveSettingsBtn').onclick = async () => {
+          const bytes = parseGBToBytes($('pDefaultGB').value);
+          if (bytes === null) return showToast('请输入有效的非负 GB 数值');
+          const res = await apiFetch('./api/quota/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: $('pQuotaEnabled').checked, defaultDailyQuotaBytes: bytes }),
+          });
+          await applyQuotaResp(res);
+        };
+
+        $('pReconcileBtn').onclick = async () => {
+          try {
+            const res = await apiFetch('./api/quota/reconcile', { method: 'POST' });
+            const dis = (res?.Disabled || []).length;
+            const en = (res?.Reenabled || []).length;
+            showToast(`检查完成：新停用 ${dis} 人，恢复 ${en} 人`);
+            await openPolicyDrawer('quota', state.policyPrefillClient);
+            await loadOverview();
+          } catch (err) {
+            showToast('执行失败: ' + err.message);
+          }
+        };
+
+        $('pSaveGroupBtn').onclick = async () => {
+          const key = $('pGroupKey').value.trim();
+          const bytes = parseGBToBytes($('pGroupGB').value);
+          if (!key) return showToast('请输入或选择分组名');
+          if (bytes === null) return showToast('请输入有效的非负 GB 数值');
+          const res = await apiFetch('./api/quota/rule', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scopeType: 'group', scopeKey: key, limitBytes: bytes }),
+          });
+          await applyQuotaResp(res);
+        };
+
+        $('pSaveClientBtn').onclick = async () => {
+          const keys = $('pClientKey').value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+          const bytes = parseGBToBytes($('pClientGB').value);
+          if (!keys.length) return showToast('请输入至少一个客户端邮箱');
+          if (bytes === null) return showToast('请输入有效的非负 GB 数值');
+          const res = await apiFetch('./api/quota/rule', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scopeType: 'client', scopeKeys: keys, limitBytes: bytes }),
+          });
+          state.policyPrefillClient = '';
+          await applyQuotaResp(res);
+        };
+
+        body.querySelectorAll('[data-edit-qrule]').forEach(btn => {
+          btn.onclick = () => {
+            if (btn.dataset.editQrule === 'group') {
+              $('pGroupKey').value = btn.dataset.qkey;
+              $('pGroupGB').value = btn.dataset.qgb;
+              $('pGroupGB').focus();
+            } else {
+              $('pClientKey').value = btn.dataset.qkey;
+              $('pClientGB').value = btn.dataset.qgb;
+              $('pClientGB').focus();
+            }
+          };
+        });
+
+        body.querySelectorAll('[data-del-qrule]').forEach(btn => {
+          btn.onclick = async () => {
+            const res = await apiFetch('./api/quota/rule/delete', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ scopeType: btn.dataset.delQrule, scopeKey: btn.dataset.qkey }),
+            });
+            await applyQuotaResp(res);
+          };
+        });
+        return;
+      }
+
+      // Tab 2: Subscription Page Notices + Nginx snippet
+      const notices = Array.isArray(state.noticesList) ? state.noticesList : [];
+      const basePath = location.pathname.replace(/\/+$/, '');
+      const nginxSnippet =
+`# 在 3x-ui 订阅页面的 Nginx location 块中添加（需要时随时启用）：
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="${basePath}/sub-widget.js" data-api="${basePath}/api/public/sub-info"><${'/' + 'script}></head>';
+sub_filter_once on;
+sub_filter_types text/html;`;
+
+      body.innerHTML = `
+        <div class="policy-box">
+          <h4><span>1. 新增 / 更新订阅页通知</span></h4>
+          <div class="policy-row" style="margin-bottom:8px">
+            <select id="nScopeType">
+              <option value="group">按分组发送（推荐）</option>
+              <option value="global">全局所有用户</option>
+              <option value="client">指定单个客户端</option>
+            </select>
+            <input id="nScopeKey" list="nGroupDatalist" placeholder="填写分组名（如 10人组）" style="min-width:180px;flex:1">
+            <datalist id="nGroupDatalist">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+            <datalist id="nClientDatalist">${clients.map(c => `<option value="${esc(c.email)}">`).join('')}</datalist>
+          </div>
+          <div class="policy-row" style="margin-bottom:8px">
+            <input id="nTitle" placeholder="通知标题（如：重要通知 / 节点更新）" style="flex:1;min-width:200px">
+            <label style="display:flex;align-items:center;gap:5px;font-size:12.5px">
+              <input type="checkbox" id="nEnabled" checked style="width:auto">
+              <span>启用</span>
+            </label>
+          </div>
+          <textarea id="nContent" rows="4" placeholder="填写通知正文（支持换行），例如：&#10;1. 本组每月 20 日 00:00 自动重置 100GB 流量；&#10;2. 为防单日异常消耗，每日上限 20GB，超额暂停后次日 00:00 自动恢复；&#10;3. 已新增日本/新加坡节点，请更新订阅。" style="width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;resize:vertical"></textarea>
+          <div style="display:flex;justify-content:flex-end;margin-top:8px">
+            <button class="sm primary" id="nSaveBtn">保存通知</button>
+          </div>
+        </div>
+
+        <div class="policy-box">
+          <h4><span>2. 已配置的订阅页通知 (${notices.length})</span></h4>
+          <div class="policy-list">
+            ${notices.length ? notices.map(n => {
+              const scopeBadge = n.scopeType === 'global' ? '全局' : n.scopeType === 'group' ? `分组: ${n.scopeKey}` : `单人: ${n.scopeKey}`;
+              return `
+                <div class="policy-item" style="align-items:flex-start">
+                  <div style="flex:1;min-width:220px">
+                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+                      <span class="badge ${n.scopeType === 'group' ? 'accent' : 'muted'}">${esc(scopeBadge)}</span>
+                      <span class="badge ${n.enabled ? 'ok' : 'err'}">${n.enabled ? '已启用' : '已停用'}</span>
+                      <strong>${esc(n.title || '无标题')}</strong>
+                    </div>
+                    <div style="font-size:12.5px;white-space:pre-wrap;color:var(--text-2)">${esc(n.content)}</div>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button class="sm" data-edit-notice="${esc(n.scopeType)}:${esc(n.scopeKey)}">编辑</button>
+                    <button class="sm" data-del-notice="${esc(n.scopeType)}" data-nkey="${esc(n.scopeKey)}">删除</button>
+                  </div>
+                </div>
+              `;
+            }).join('') : '<div class="muted" style="font-size:12px">暂无通知公告</div>'}
+          </div>
+        </div>
+
+        <div class="policy-box">
+          <h4>
+            <span>3. Nginx 接入片段（不改 3x-ui 源码，随时可加/可撤）</span>
+            <button class="sm" id="copyNginxSubBtn">📋 复制配置</button>
+          </h4>
+          <div class="client-sub">在反代 3x-ui 订阅路径的 Nginx <code>location</code> 中加入以下 3 行后重载 Nginx，即可在订阅页面展示分组通知、今日用量进度与日限暂停提示：</div>
+          <pre class="code-pre">${esc(nginxSnippet)}</pre>
+        </div>
+      `;
+
+      const syncScopeInput = () => {
+        const st = $('nScopeType').value;
+        const inp = $('nScopeKey');
+        if (st === 'global') {
+          inp.value = '';
+          inp.disabled = true;
+          inp.placeholder = '全局通知无需填写对象';
+        } else if (st === 'group') {
+          inp.disabled = false;
+          inp.setAttribute('list', 'nGroupDatalist');
+          inp.placeholder = '填写或选择分组名（如 10人组）';
+        } else {
+          inp.disabled = false;
+          inp.setAttribute('list', 'nClientDatalist');
+          inp.placeholder = '填写或选择客户端邮箱';
+        }
+      };
+      $('nScopeType').onchange = syncScopeInput;
+      syncScopeInput();
+
+      $('nSaveBtn').onclick = async () => {
+        const scopeType = $('nScopeType').value;
+        const scopeKey = $('nScopeKey').value.trim();
+        const title = $('nTitle').value.trim();
+        const content = $('nContent').value.trim();
+        const enabled = $('nEnabled').checked;
+        if (scopeType !== 'global' && !scopeKey) return showToast('请填写分组名或客户端邮箱');
+        if (!content) return showToast('请填写通知正文');
+        const res = await apiFetch('./api/notices/upsert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scopeType, scopeKey, title, content, enabled }),
+        });
+        state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
+        showToast('订阅通知已保存');
+        renderPolicyTab();
+      };
+
+      body.querySelectorAll('[data-edit-notice]').forEach(btn => {
+        btn.onclick = () => {
+          const raw = btn.dataset.editNotice;
+          const idx = raw.indexOf(':');
+          const st = raw.slice(0, idx);
+          const sk = raw.slice(idx + 1);
+          const item = notices.find(x => x.scopeType === st && x.scopeKey === sk);
+          if (!item) return;
+          $('nScopeType').value = item.scopeType;
+          syncScopeInput();
+          $('nScopeKey').value = item.scopeKey || '';
+          $('nTitle').value = item.title || '';
+          $('nContent').value = item.content || '';
+          $('nEnabled').checked = Boolean(item.enabled);
+        };
+      });
+
+      body.querySelectorAll('[data-del-notice]').forEach(btn => {
+        btn.onclick = async () => {
+          const res = await apiFetch('./api/notices/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ scopeType: btn.dataset.delNotice, scopeKey: btn.dataset.nkey || '' }),
+          });
+          state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
+          showToast('通知已删除');
+          renderPolicyTab();
+        };
+      });
+
+      $('copyNginxSubBtn').onclick = () => copyText(nginxSnippet);
+    }
+
+    $('policyBtn').onclick = () => openPolicyDrawer('quota', '');
+    const closePolicyDrawer = () => $('policyBackdrop').classList.remove('open');
+    $('policyCloseBtn').onclick = closePolicyDrawer;
+    $('policyBackdrop').onclick = (e) => { if (e.target === $('policyBackdrop')) closePolicyDrawer(); };
+    document.querySelectorAll('#policyTabs .tab').forEach(btn => {
+      btn.onclick = () => {
+        state.policyTab = btn.dataset.ptab;
+        updatePolicyTabsUI();
+        renderPolicyTab();
+      };
     });
 
     document.querySelectorAll('#drawerTabs .tab').forEach(btn => {
@@ -1955,7 +2439,12 @@
     };
     $('dCloseBtn').onclick = closeDrawer;
     $('drawerBackdrop').onclick = (e) => { if (e.target === $('drawerBackdrop')) closeDrawer(); };
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeDrawer();
+        closePolicyDrawer();
+      }
+    });
 
     $('authForm').onsubmit = async (e) => {
       e.preventDefault();

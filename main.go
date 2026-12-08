@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -14,10 +15,17 @@ import (
 	"time"
 )
 
+// Version is overridden at build time via -ldflags "-X main.Version=...".
+var Version = "v2.5.0"
+
 func main() {
 	cfg, err := loadConfig()
 	if err != nil {
 		log.Fatalf("config error: %v", err)
+	}
+	if cfg.ShowVersion {
+		fmt.Printf("xui-monitor %s\n", Version)
+		return
 	}
 
 	if cleanupLog, err := setupLogging(cfg.LogFile); err != nil {
@@ -32,20 +40,36 @@ func main() {
 	}
 	defer store.Close()
 
+	if err := store.SeedDailyQuotaDefaults(cfg.DefaultDailyQuotaB); err != nil {
+		log.Printf("seed daily quota defaults failed: %v", err)
+	}
+
 	client := NewXUIClient(cfg.PanelURL, cfg.PanelToken, cfg.InsecureTLS)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	var reconcileMu sync.Mutex
+	reconcileOnce := func(runCtx context.Context) (*ReconcileResult, error) {
+		reconcileMu.Lock()
+		defer reconcileMu.Unlock()
+		reqCtx, cancel := context.WithTimeout(runCtx, 15*time.Second)
+		defer cancel()
+		return store.ReconcileDailyQuotas(reqCtx, time.Now(), cfg.DailyQuotaEnabled, client)
+	}
+
 	// Seed IP cache before the first traffic sample for accurate single-IP attribution.
 	pollIPsOnce(ctx, client, store)
 	pollTrafficOnce(ctx, cfg, client, store)
 	pollMetaOnce(ctx, client, store)
+	if _, err := reconcileOnce(ctx); err != nil {
+		log.Printf("daily quota reconcile failed: %v", err)
+	}
 	pollServerStatusOnce(ctx, client, store)
 	pollLogOnce(cfg, store)
 
 	var wg sync.WaitGroup
-	wg.Add(5)
+	wg.Add(6)
 
 	go func() {
 		defer wg.Done()
@@ -57,6 +81,9 @@ func main() {
 				return
 			case <-t.C:
 				pollTrafficOnce(ctx, cfg, client, store)
+				if _, err := reconcileOnce(ctx); err != nil {
+					log.Printf("daily quota reconcile failed: %v", err)
+				}
 				pollServerStatusOnce(ctx, client, store)
 			}
 		}
@@ -78,7 +105,7 @@ func main() {
 
 	go func() {
 		defer wg.Done()
-		t := time.NewTicker(5 * time.Minute)
+		t := time.NewTicker(cfg.MetaInterval)
 		defer t.Stop()
 		for {
 			select {
@@ -86,6 +113,28 @@ func main() {
 				return
 			case <-t.C:
 				pollMetaOnce(ctx, client, store)
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for {
+			nowLocal := time.Now().In(cfg.Location)
+			nextMidnight := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day()+1, 0, 0, 2, 0, cfg.Location)
+			wait := time.Until(nextMidnight)
+			if wait < time.Second {
+				wait = time.Second
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				if _, err := reconcileOnce(ctx); err != nil {
+					log.Printf("midnight daily quota reconcile failed: %v", err)
+				}
 			}
 		}
 	}()
@@ -125,15 +174,15 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           NewServer(cfg, store).Handler(),
+		Handler:           NewServer(cfg, store, reconcileOnce).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("xui-monitor v2.4.0 listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, speed_retention=%dd, domain_retention=%dd)",
-		cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath, cfg.LogFile, cfg.SpeedRetentionDays, cfg.DomainRetentionDays)
+	log.Printf("xui-monitor %s listening on http://%s (base=%q, panel=%s, access_log=%q, log_file=%q, daily_quota=%v, speed_retention=%dd, domain_retention=%dd)",
+		Version, cfg.ListenAddr, cfg.BasePath, cfg.PanelURL, cfg.AccessLogPath, cfg.LogFile, cfg.DailyQuotaEnabled, cfg.SpeedRetentionDays, cfg.DomainRetentionDays)
 
 	go func() {
 		<-ctx.Done()

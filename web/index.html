@@ -242,8 +242,10 @@
       .card-val { font-size: 19px; }
       .header { gap: 8px; }
       .brand h1 { font-size: 16px; }
-      .toolbar { width: 100%; gap: 6px; }
-      .toolbar button, .toolbar select { font-size: 12px; padding: 5px 8px; }
+      .toolbar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; gap: 6px; }
+      .toolbar #dateSelect { grid-column: span 1; min-width: 0; }
+      .toolbar #policyBtn { grid-column: span 2; justify-content: center; }
+      .toolbar button, .toolbar select { font-size: 12px; padding: 6px 8px; justify-content: center; }
       .filters { width: 100%; }
       .filters input, .filters select { min-width: 0 !important; flex: 1 1 140px; }
       .panel-head { padding: 10px 12px; gap: 8px; }
@@ -257,7 +259,7 @@
     }
     .drawer-backdrop.open { display: flex; }
     .drawer {
-      width: min(860px, 100vw); height: 100%; background: var(--bg-elev);
+      width: min(920px, 95vw); height: 100%; background: var(--bg-elev);
       border-left: 1px solid var(--border); box-shadow: var(--shadow);
       display: flex; flex-direction: column; overflow: hidden;
       animation: slideIn .18s ease-out;
@@ -405,14 +407,39 @@
     .card.clickable-card:hover { border-color: var(--accent); }
 
     .policy-box {
-      background: var(--card-2); border: 1px solid var(--border); border-radius: 10px;
-      padding: 12px 14px; margin-bottom: 12px;
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px; margin-bottom: 12px;
     }
-    .policy-box h4 { margin: 0 0 8px; font-size: 13.5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .policy-box h4 { margin: 0 0 10px; font-size: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .step-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+    .step-num {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent); font-size: 11.5px; font-weight: 700; flex-shrink: 0;
+    }
+    .seg-switch {
+      display: inline-flex; padding: 3px; border-radius: 9px;
+      background: var(--card); border: 1px solid var(--border); gap: 3px;
+    }
+    .seg-btn {
+      border: none; background: transparent; color: var(--muted); border-radius: 7px;
+      padding: 5px 12px; font-size: 12.5px; font-weight: 600;
+    }
+    .seg-btn:hover { background: var(--card-2); color: var(--text); border-color: transparent; }
+    .seg-btn.active { background: var(--accent); color: #fff; }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+    .preset-btn {
+      padding: 4px 9px; font-size: 11.5px; border-radius: 7px;
+      background: var(--card); border: 1px solid var(--border); color: var(--text-2);
+    }
+    .preset-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .preset-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .adv-details { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 8px; }
+    .adv-details summary { cursor: pointer; font-size: 12px; color: var(--text-2); font-weight: 600; user-select: none; }
     .policy-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .policy-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-      gap: 8px 10px; margin-top: 8px; align-items: end;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px 12px; margin-top: 10px; align-items: end;
     }
     .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .field-label { font-size: 11.5px; color: var(--muted); line-height: 1.25; }
@@ -422,31 +449,35 @@
     }
     .policy-alert {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-      padding: 9px 12px; border-radius: 9px; margin-bottom: 10px; font-size: 12.5px;
-      background: var(--amber-soft); border: 1px solid rgba(251, 191, 36, 0.35); color: var(--text);
+      padding: 10px 12px; border-radius: 10px; margin-bottom: 10px; font-size: 12.5px;
+      background: var(--amber-soft); border: 1px solid rgba(251, 191, 36, 0.45); color: var(--text);
     }
     .policy-alert.err {
-      background: var(--red-soft); border-color: rgba(248, 113, 113, 0.38);
+      background: var(--red-soft); border-color: rgba(248, 113, 113, 0.45);
     }
     .policy-diag {
       font-size: 11.5px; color: var(--muted); margin-bottom: 10px; padding: 7px 10px;
       border-radius: 8px; background: var(--card); border: 1px solid var(--border);
       word-break: break-word; line-height: 1.45;
     }
-    .policy-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .policy-list { display: flex; flex-direction: column; gap: 7px; margin-top: 10px; }
     .policy-item {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card);
+      padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--card);
     }
+    .hide-mobile-sub { display: block; }
     @media (max-width: 760px) {
+      .drawer { width: 100vw; height: 94vh; }
       .drawer-head { padding: 10px 12px; gap: 8px; }
       .drawer-head strong { font-size: 14.5px !important; }
-      .drawer-head .client-sub { font-size: 11px; line-height: 1.35; }
+      .hide-mobile-sub { display: none; }
       .drawer-body { padding: 10px 12px; }
-      .tabs { padding: 0 10px; gap: 2px; }
-      .tab { padding: 9px 10px; font-size: 12.5px; }
-      .policy-box { padding: 10px 11px; margin-bottom: 10px; }
+      .tabs { padding: 0 8px; gap: 0; }
+      .tab { flex: 1 1 0; justify-content: center; text-align: center; padding: 9px 4px; font-size: 12px; }
+      .policy-box { padding: 10px 11px; margin-bottom: 10px; border-radius: 10px; }
       .policy-box h4 { font-size: 13px; }
+      .seg-switch { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+      .seg-btn { justify-content: center; text-align: center; padding: 6px 6px; font-size: 12px; }
       .policy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
       .policy-actions { justify-content: stretch; }
       .policy-actions button { flex: 1 1 auto; justify-content: center; }
@@ -631,13 +662,13 @@
       <div class="brand">
         <span class="brand-dot" id="liveDot"></span>
         <h1>3x-ui 流量与行为监控</h1>
-        <span class="sub-tag" id="verTag">v2.7.1 策略监控版</span>
+        <span class="sub-tag" id="verTag">v2.7.2 策略监控版</span>
       </div>
       <div class="toolbar">
         <select id="dateSelect" title="选择统计日期"></select>
         <button id="policyBtn" class="primary" title="管理每日流量限额、流量倍率与订阅页分组公告">🛡 策略 / 倍率 / 公告</button>
-        <button id="refreshBtn" title="立即向监控服务拉取最新统计与状态（不会重扫历史日志，几乎零开销）">↻ 刷新</button>
-        <button id="autoBtn" class="ghost" title="网页每15秒自动拉取一次前端展示数据（切到后台自动暂停，不会给服务器带来明显负担）">⏱ 自动: 开</button>
+        <button id="refreshBtn" title="仅向 xui-monitor 监控后台拉取最新已汇总的统计与状态（包含今日流量、历史总计、真实vs倍率账本、CPU/网速、在用IP；不会重扫历史日志）。注：xui-monitor 后台服务自身每 15 秒会自动采集一次 3x-ui 数据。">↻ 刷新</button>
+        <button id="autoBtn" class="ghost" title="开启后网页每隔 15 秒自动向 xui-monitor 后台拉取最新展示数据（切到后台标签页自动暂停；关闭仅暂停网页自动刷新，不影响 xui-monitor 后台每 15 秒持续采集与执行限额/倍率）">⏱ 自动: 开</button>
         <button id="themeBtn" class="ghost" title="切换亮色/暗色主题">🌙 主题</button>
         <button id="logoutBtn" class="ghost" style="display:none">退出</button>
       </div>
@@ -772,17 +803,18 @@
       <div class="drawer-head">
         <div>
           <div class="client-main">
-            <strong style="font-size:16px">🛡 流量策略（日限额 / 倍率）&amp; 订阅页通知管理</strong>
+            <strong style="font-size:16px">🛡 策略与公告</strong>
             <span class="badge accent" id="policyStatusBadge">加载中</span>
           </div>
-          <div class="client-sub">管理每日限额（次日 0 点恢复）、指定客户端/分组流量倍率（双账本隔离）及订阅页分组通知</div>
+          <div class="client-sub" id="policyHeadHint">提示：日限额与流量倍率必须开启对应「第 1 步总开关」才会生效</div>
+          <div class="client-sub hide-mobile-sub">管理每日上限（次日 0 点恢复）、指定客户端/分组流量倍率（双账本隔离）及订阅页分组通知</div>
         </div>
         <button id="policyCloseBtn" class="sm">✕ 关闭</button>
       </div>
       <div class="tabs" id="policyTabs">
-        <button class="tab active" data-ptab="quota">⏱ 每日流量限额</button>
-        <button class="tab" data-ptab="multiplier">⚖ 流量倍率</button>
-        <button class="tab" data-ptab="notices">📢 订阅页通知公告</button>
+        <button class="tab active" data-ptab="quota" id="ptabQuota">⏱ 每日限额</button>
+        <button class="tab" data-ptab="multiplier" id="ptabMultiplier">⚖ 流量倍率</button>
+        <button class="tab" data-ptab="notices" id="ptabNotices">📢 订阅公告</button>
       </div>
       <div class="drawer-body" id="policyBody"></div>
     </div>
@@ -830,6 +862,8 @@
       theme: 'dark',
       policyTab: 'quota',
       policyPrefillClient: '',
+      quotaRuleMode: 'group',
+      multRuleMode: 'client',
       policyConfig: null,
       multiplierConfig: null,
       noticesList: [],
@@ -2348,6 +2382,10 @@
     async function openPolicyDrawer(initialTab = 'quota', prefillEmail = '') {
       state.policyTab = initialTab;
       state.policyPrefillClient = prefillEmail || '';
+      if (prefillEmail) {
+        if (initialTab === 'quota') state.quotaRuleMode = 'client';
+        if (initialTab === 'multiplier') state.multRuleMode = 'client';
+      }
       $('policyBackdrop').classList.add('open');
       updatePolicyTabsUI();
       $('policyBody').innerHTML = '<div class="muted" style="padding:20px">正在加载配置...</div>';
@@ -2373,31 +2411,52 @@
       const c = state.policyConfig;
       const m = state.multiplierConfig;
       const b = $('policyStatusBadge');
+      const hint = $('policyHeadHint');
+      const tQ = $('ptabQuota');
+      const tM = $('ptabMultiplier');
+      if (tQ && c) {
+        tQ.textContent = `⏱ 每日限额 ${c.masterEnabled && c.enabled ? '●' : '○'}`;
+      }
+      if (tM && m) {
+        tM.textContent = `⚖ 流量倍率 ${m.masterEnabled && m.enabled ? '●' : '○'}`;
+      }
       if (!b) return;
       if (state.policyTab === 'multiplier' && m) {
         if (!m.masterEnabled) {
           b.className = 'badge err';
-          b.textContent = '环境变量已关闭';
+          b.textContent = '⛔ 环境变量已关闭';
+          if (hint) hint.textContent = '当前 TRAFFIC_MULTIPLIER_ENABLED=false，倍率功能已强制关闭';
         } else if (!m.enabled) {
-          b.className = 'badge warn';
-          b.textContent = '倍率已关闭';
+          b.className = 'badge err';
+          b.textContent = '⛔ 总开关未开启 · 规则不生效';
+          if (hint) hint.textContent = '提醒：必须先在「步骤 1」开启流量倍率总开关，第 2 步的所有规则才会生效';
         } else {
           const ruleCnt = (m.groupRules || []).length + (m.clientRules || []).length + (m.defaultMultiplier > 1 ? 1 : 0);
           b.className = 'badge ok';
-          b.textContent = `倍率运行中 · ${ruleCnt} 条规则`;
+          b.textContent = `● 倍率运行中 · ${ruleCnt} 条规则`;
+          if (hint) hint.textContent = `已开启：默认倍率 ${Number(m.defaultMultiplier || 1)}x，仅对命中的分组/客户端生效`;
         }
+        return;
+      }
+      if (state.policyTab === 'notices') {
+        b.className = 'badge accent';
+        b.textContent = `${(state.noticesList || []).length} 条公告`;
+        if (hint) hint.textContent = '按全局 / 分组 / 客户端下发订阅页公告，支持 Markdown 与拖拽排序';
         return;
       }
       if (!c) return;
       if (!c.masterEnabled) {
         b.className = 'badge err';
-        b.textContent = '环境变量已关闭';
+        b.textContent = '⛔ 环境变量已关闭';
+        if (hint) hint.textContent = '当前 DAILY_QUOTA_ENABLED=false，每日限额功能已强制关闭';
       } else if (!c.enabled) {
-        b.className = 'badge warn';
-        b.textContent = '日限额已关闭（默认）';
+        b.className = 'badge err';
+        b.textContent = '⛔ 总开关未开启 · 规则不生效';
+        if (hint) hint.textContent = '提醒：必须先在「步骤 1」开启日限额总开关，第 2 步的规则才会自动停用超额账号';
       } else {
         b.className = 'badge ok';
-        b.textContent = `运行中 · ${(c.activePauses || []).length} 人日限暂停`;
+        b.textContent = `● 运行中 · ${(c.activePauses || []).length} 人日限暂停`;
+        if (hint) hint.textContent = '已开启：达到每日上限自动停用，次日 00:00 自动恢复（仅按真实流量判定）';
       }
     }
 
@@ -2755,12 +2814,17 @@
         const groupRules = Array.isArray(cfg.groupRules) ? cfg.groupRules : [];
         const clientRules = Array.isArray(cfg.clientRules) ? cfg.clientRules : [];
         const pauses = Array.isArray(cfg.activePauses) ? cfg.activePauses : [];
+        const qMode = state.quotaRuleMode === 'client' ? 'client' : 'group';
+        const allQuotaRules = [
+          ...clientRules.map(r => ({ ...r, _kind: 'client' })),
+          ...groupRules.map(r => ({ ...r, _kind: 'group' })),
+        ];
 
         body.innerHTML = `
           ${!cfg.masterEnabled ? '<div class="policy-alert err"><span>⛔ 当前启动参数 <code>DAILY_QUOTA_ENABLED=false</code>，日限额自动停用/恢复已强制关闭</span></div>' : ''}
           ${cfg.masterEnabled && !cfg.enabled ? `
             <div class="policy-alert">
-              <span>⚠ <b>每日流量限额总开关未开启</b>：下方分组/客户端规则目前<b>不会</b>自动停用超额账号。</span>
+              <span>⚠ <b>每日限额总开关未开启</b>：不开启则下方所有规则均不生效。</span>
               <button class="sm primary" id="pQuickEnableBtn">立即开启总开关</button>
             </div>
           ` : ''}
@@ -2770,92 +2834,72 @@
               ${cfg.lastReconcileError ? esc(cfg.lastReconcileError) : esc(cfg.lastReconcileSummary)}
             </div>
           ` : ''}
+
           <div class="policy-box">
             <h4>
-              <span>1. 全局开关与默认每日限额</span>
-              <button class="sm" id="pReconcileBtn">↻ 立即检查执行</button>
+              <span class="step-title"><span class="step-num">1</span><span>日限额总开关 &amp; 全局默认</span></span>
+              <button class="sm" id="pReconcileBtn" title="立即按当前今日真实流量对比第 2 步规则，调用 3x-ui 接口停用超额账号或恢复未超额的昨日暂停账号">↻ 立即检查执行</button>
             </h4>
             <div class="policy-row">
-              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+              <label style="display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;font-weight:600">
                 <input type="checkbox" id="pQuotaEnabled" ${cfg.enabled ? 'checked' : ''} style="width:auto">
                 <span>启用每日限额自动停用 &amp; 次日 00:00 自动恢复</span>
               </label>
             </div>
             <div class="policy-grid">
-              <label class="field">
-                <span class="field-label">全局默认每日上限 (GB，0 = 不限)</span>
+              <label class="field" title="所有未配置分组/个人规则的客户端默认遵守此上限；填 0 表示其他人全部不限">
+                <span class="field-label">全局默认每日上限 (GB，0 = 不影响其他人)</span>
                 <input id="pDefaultGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultDailyQuotaBytes))}">
               </label>
             </div>
             <div class="policy-actions">
-              <button class="sm primary" id="pSaveSettingsBtn">保存全局设置</button>
+              <button class="sm primary" id="pSaveSettingsBtn">保存步骤 1 设置</button>
             </div>
-            <div class="client-sub" style="margin-top:6px">优先级：<b>单客户端规则</b>（可设 0 明确放行） &gt; <b>分组规则</b> &gt; <b>全局默认</b>。调用 3x-ui 启停接口需使用 Admin 权限的 API Token。</div>
+            <div class="client-sub" style="margin-top:6px">优先级：<b>单个客户端</b>（可设 0 明确放行） &gt; <b>分组</b> &gt; <b>全局默认</b>。需使用 3x-ui Admin 权限 API Token。</div>
           </div>
 
           <div class="policy-box">
-            <h4><span>2. 按分组批量设置每日限额（可多选分组）</span></h4>
+            <h4>
+              <span class="step-title"><span class="step-num">2</span><span>设置日限额对象（分组 / 客户端同级选择）</span></span>
+              <div class="seg-switch" role="tablist">
+                <button type="button" class="seg-btn ${qMode === 'group' ? 'active' : ''}" data-qmode="group">🏷 按分组批量</button>
+                <button type="button" class="seg-btn ${qMode === 'client' ? 'active' : ''}" data-qmode="client">👤 按客户端</button>
+              </div>
+            </h4>
             <div class="policy-row" style="align-items:stretch">
-              <div id="pGroupSelectMount" style="flex:1;min-width:0"></div>
+              <div id="pTargetSelectMount" style="flex:1;min-width:0"></div>
             </div>
             <div class="policy-grid">
-              <label class="field">
-                <span class="field-label">每日上限 (GB/天，0 = 不限)</span>
-                <input id="pGroupGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)">
-              </label>
-            </div>
-            <div class="policy-actions">
-              <button class="sm primary" id="pSaveGroupBtn">保存分组规则</button>
-            </div>
-            <div class="policy-list">
-              ${groupRules.length ? groupRules.map(r => `
-                <div class="policy-item">
-                  <div>
-                    <span class="badge accent">${esc(r.scopeKey)}</span>
-                    <span class="mono" style="margin-left:6px"><b>${r.limitBytes > 0 ? fmtBytes(r.limitBytes) + ' / 天' : '0 (明确不限)'}</b></span>
-                  </div>
-                  <div style="display:flex;gap:6px">
-                    <button class="sm" data-edit-qrule="group" data-qkey="${esc(r.scopeKey)}" data-qgb="${esc(toGBInput(r.limitBytes))}">编辑</button>
-                    <button class="sm" data-del-qrule="group" data-qkey="${esc(r.scopeKey)}">删除</button>
-                  </div>
-                </div>
-              `).join('') : '<div class="muted" style="font-size:12px">暂无分组日限额规则</div>'}
-            </div>
-          </div>
-
-          <div class="policy-box">
-            <h4><span>3. 单个 / 批量客户端独立覆盖（优先级高于分组）</span></h4>
-            <div class="policy-row" style="align-items:stretch">
-              <div id="pClientSelectMount" style="flex:1;min-width:0"></div>
-            </div>
-            <div class="policy-grid">
-              <label class="field">
+              <label class="field" title="${qMode === 'client' ? '填 0 表示该客户端明确不限流（覆盖所在分组限制）' : '该分组内每个客户端每天的真实流量上限'}">
                 <span class="field-label">每日上限 (GB/天，0 = 明确不限)</span>
-                <input id="pClientGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)">
+                <input id="pRuleGB" type="number" min="0" step="any" value="20" placeholder="GB (0=不限)">
               </label>
             </div>
             <div class="policy-actions">
-              <button class="sm primary" id="pSaveClientBtn">保存客户端规则</button>
+              <button class="sm primary" id="pSaveRuleBtn">保存${qMode === 'group' ? '分组' : '客户端'}规则</button>
             </div>
-            <div class="client-sub" style="margin-top:6px">提示：填入 <code>0</code> 表示该账号明确不限流（覆盖所在分组限制）；点右侧「恢复继承」则删掉覆盖规则。</div>
+            <div class="client-sub" style="margin-top:6px">
+              已配置规则 (${allQuotaRules.length})：${qMode === 'client' ? '客户端规则优先于分组，填 <code>0</code> 可豁免分组限制；' : ''}支持随时编辑或删除恢复继承。
+            </div>
             <div class="policy-list">
-              ${clientRules.length ? clientRules.map(r => `
+              ${allQuotaRules.length ? allQuotaRules.map(r => `
                 <div class="policy-item">
                   <div>
-                    <strong>${esc(r.scopeKey)}</strong>
+                    <span class="badge ${r._kind === 'client' ? 'amber' : 'accent'}">${r._kind === 'client' ? '客户端 · 优先' : '分组'}</span>
+                    <strong style="margin-left:5px">${esc(r.scopeKey)}</strong>
                     <span class="mono" style="margin-left:6px"><b>${r.limitBytes > 0 ? fmtBytes(r.limitBytes) + ' / 天' : '0 (明确不限)'}</b></span>
                   </div>
                   <div style="display:flex;gap:6px">
-                    <button class="sm" data-edit-qrule="client" data-qkey="${esc(r.scopeKey)}" data-qgb="${esc(toGBInput(r.limitBytes))}">编辑</button>
-                    <button class="sm" data-del-qrule="client" data-qkey="${esc(r.scopeKey)}">恢复继承</button>
+                    <button class="sm" data-edit-qrule="${r._kind}" data-qkey="${esc(r.scopeKey)}" data-qgb="${esc(toGBInput(r.limitBytes))}">编辑</button>
+                    <button class="sm" data-del-qrule="${r._kind}" data-qkey="${esc(r.scopeKey)}">${r._kind === 'client' ? '恢复继承' : '删除'}</button>
                   </div>
                 </div>
-              `).join('') : '<div class="muted" style="font-size:12px">暂无单客户端覆盖规则（全部继承所属分组或全局默认）</div>'}
+              `).join('') : '<div class="muted" style="font-size:12px">暂无分组或客户端日限额规则</div>'}
             </div>
           </div>
 
           <div class="policy-box">
-            <h4><span>4. 今日因日限额已暂停的客户端 (${pauses.length})</span></h4>
+            <h4><span class="step-title"><span class="step-num">3</span><span>今日因日限额已暂停的客户端 (${pauses.length})</span></span></h4>
             <div class="policy-list">
               ${pauses.length ? pauses.map(p => `
                 <div class="policy-item">
@@ -2882,6 +2926,13 @@
           }
           await loadOverview();
         };
+
+        body.querySelectorAll('[data-qmode]').forEach(btn => {
+          btn.onclick = () => {
+            state.quotaRuleMode = btn.dataset.qmode === 'client' ? 'client' : 'group';
+            renderPolicyTab();
+          };
+        });
 
         const quickEnableBtn = $('pQuickEnableBtn');
         if (quickEnableBtn) {
@@ -2934,56 +2985,49 @@
           }
         };
 
-        const pGroupPicker = createTagSelect($('pGroupSelectMount'), {
-          options: buildGroupOptions(groupRules.map(r => r.scopeKey)),
-          placeholder: '点击下拉多选分组（也可输入分组名回车）...',
-        });
-        const pClientPicker = createTagSelect($('pClientSelectMount'), {
-          options: clientOptions,
-          selected: state.policyPrefillClient ? [state.policyPrefillClient] : [],
-          placeholder: '点击下拉多选客户端（支持搜索或回车添加）...',
+        const qPicker = createTagSelect($('pTargetSelectMount'), {
+          options: qMode === 'group' ? buildGroupOptions(groupRules.map(r => r.scopeKey)) : clientOptions,
+          selected: qMode === 'client' && state.policyPrefillClient ? [state.policyPrefillClient] : [],
+          placeholder: qMode === 'group' ? '点击下拉多选分组（也可输入分组名回车）...' : '点击下拉多选客户端（支持搜索或回车添加）...',
         });
 
-        $('pSaveGroupBtn').onclick = async () => {
-          const keys = pGroupPicker.getValues();
-          const bytes = parseGBToBytes($('pGroupGB').value);
-          if (!keys.length) return showToast('请选择或输入至少一个分组名');
+        $('pSaveRuleBtn').onclick = async () => {
+          const keys = qPicker.getValues();
+          const bytes = parseGBToBytes($('pRuleGB').value);
+          if (!keys.length) return showToast(qMode === 'group' ? '请选择或输入至少一个分组名' : '请选择或输入至少一个客户端邮箱');
           if (bytes === null) return showToast('请输入有效的非负 GB 数值');
           await ensureQuotaEnabledIfNeeded();
           const res = await apiFetch('./api/quota/rule', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ scopeType: 'group', scopeKeys: keys, limitBytes: bytes }),
+            body: JSON.stringify({ scopeType: qMode, scopeKeys: keys, limitBytes: bytes }),
           });
-          await applyQuotaResp(res);
-        };
-
-        $('pSaveClientBtn').onclick = async () => {
-          const keys = pClientPicker.getValues();
-          const bytes = parseGBToBytes($('pClientGB').value);
-          if (!keys.length) return showToast('请选择或输入至少一个客户端邮箱');
-          if (bytes === null) return showToast('请输入有效的非负 GB 数值');
-          await ensureQuotaEnabledIfNeeded();
-          const res = await apiFetch('./api/quota/rule', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ scopeType: 'client', scopeKeys: keys, limitBytes: bytes }),
-          });
-          state.policyPrefillClient = '';
+          if (qMode === 'client') state.policyPrefillClient = '';
           await applyQuotaResp(res);
         };
 
         body.querySelectorAll('[data-edit-qrule]').forEach(btn => {
           btn.onclick = () => {
-            if (btn.dataset.editQrule === 'group') {
-              pGroupPicker.setValues([btn.dataset.qkey]);
-              $('pGroupGB').value = btn.dataset.qgb;
-              $('pGroupGB').focus();
-            } else {
-              pClientPicker.setValues([btn.dataset.qkey]);
-              $('pClientGB').value = btn.dataset.qgb;
-              $('pClientGB').focus();
+            const kind = btn.dataset.editQrule === 'client' ? 'client' : 'group';
+            const key = btn.dataset.qkey;
+            const gb = btn.dataset.qgb;
+            if (state.quotaRuleMode !== kind) {
+              state.quotaRuleMode = kind;
+              if (kind === 'client') state.policyPrefillClient = key;
+              renderPolicyTab();
+              if (kind === 'group') {
+                setTimeout(() => {
+                  const inputEl = $('pRuleGB');
+                  if (inputEl) { inputEl.value = gb; inputEl.focus(); }
+                }, 0);
+              } else if ($('pRuleGB')) {
+                $('pRuleGB').value = gb;
+              }
+              return;
             }
+            qPicker.setValues([key]);
+            $('pRuleGB').value = gb;
+            $('pRuleGB').focus();
           };
         });
 
@@ -3020,7 +3064,14 @@
         const groupRules = Array.isArray(cfg.groupRules) ? cfg.groupRules : [];
         const clientRules = Array.isArray(cfg.clientRules) ? cfg.clientRules : [];
         const states = Array.isArray(cfg.pendingStates) ? cfg.pendingStates : [];
+        const pendingClientsCount = states.filter(s => (s.pendingUp || 0) + (s.pendingDown || 0) > 0).length;
         const stepMB = Math.max(1, Math.round(Number(cfg.flushStepBytes || 5 * 1024 * 1024) / (1024 * 1024)));
+        const idleSecVal = Number(cfg.idleFlushSeconds ?? 15);
+        const mMode = state.multRuleMode === 'group' ? 'group' : 'client';
+        const allMultRules = [
+          ...clientRules.map(r => ({ ...r, _kind: 'client' })),
+          ...groupRules.map(r => ({ ...r, _kind: 'group' })),
+        ];
         const formatThreshText = (r) => {
           const parts = [];
           if (r.minCycleBytes > 0) parts.push(`本周期 ≥ ${fmtBytes(r.minCycleBytes)}`);
@@ -3032,7 +3083,7 @@
           ${!cfg.masterEnabled ? '<div class="policy-alert err"><span>⛔ 当前启动参数 <code>TRAFFIC_MULTIPLIER_ENABLED=false</code>，流量倍率回写已强制关闭</span></div>' : ''}
           ${cfg.masterEnabled && !cfg.enabled ? `
             <div class="policy-alert">
-              <span>⚠ <b>动态流量倍率总开关未开启</b>：下方倍率规则目前<b>不会</b>生效。</span>
+              <span>⚠ <b>流量倍率总开关未开启</b>：不开启则第 2 步的所有倍率规则均不生效。</span>
               <button class="sm primary" id="mQuickEnableBtn">立即开启倍率</button>
             </div>
           ` : ''}
@@ -3042,132 +3093,113 @@
               ${cfg.lastFlushError ? esc(cfg.lastFlushError) : esc(cfg.lastFlushSummary)}
             </div>
           ` : ''}
+
           <div class="policy-box">
             <h4>
-              <span>1. 倍率总开关与平滑回写参数</span>
-              <button class="sm" id="mFlushBtn">↻ 立即同步待写入</button>
+              <span class="step-title"><span class="step-num">1</span><span>流量倍率总开关与回写参数</span></span>
             </h4>
             <div class="policy-row">
-              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+              <label style="display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;font-weight:600">
                 <input type="checkbox" id="mEnabled" ${cfg.enabled ? 'checked' : ''} style="width:auto">
-                <span>启用动态流量倍率（双账本隔离，仅对后续新增上下行增量平滑回写至 3x-ui）</span>
+                <span>启用动态流量倍率（双账本隔离，仅对后续新增上下行增量平滑写回至 3x-ui）</span>
               </label>
             </div>
             <div class="policy-grid">
-              <label class="field">
-                <span class="field-label">全局默认倍率 (1.0~5.0)</span>
+              <label class="field" title="1 = 未命中第2步规则的其他所有客户端保持原生 1.0x，完全不受影响">
+                <span class="field-label">全局默认倍率 (1 = 不影响其他人)</span>
                 <input id="mDefaultRate" type="number" min="1" max="5" step="0.05" value="${esc(Number(cfg.defaultMultiplier || 1).toFixed(2).replace(/\.?0+$/, ''))}">
               </label>
-              <label class="field">
-                <span class="field-label">默认周期门槛 (GB，0=立即)</span>
-                <input id="mDefaultCycleGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultMinCycleBytes))}">
-              </label>
-              <label class="field">
-                <span class="field-label">默认单日门槛 (GB，0=不限)</span>
-                <input id="mDefaultDailyGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultMinDailyBytes))}">
-              </label>
-              <label class="field">
+              <label class="field" title="当倍率额外产生的差额攒满此值时，立刻写回 3x-ui（例如 1.3x 跑 30MB 产生 9MB 差额，≥5MB 会立刻写入）">
                 <span class="field-label">回写步长 (MB 额外差额)</span>
                 <input id="mFlushStepMB" type="number" min="1" step="1" value="${esc(stepMB)}">
               </label>
-              <label class="field">
+              <label class="field" title="如果客户端只跑了很小的流量（差额未攒满步长），停流超过此秒数后自动把零头写回 3x-ui，不留尾巴">
                 <span class="field-label">空闲收尾 (秒)</span>
-                <input id="mIdleSec" type="number" min="0" step="1" value="${esc(cfg.idleFlushSeconds ?? 15)}">
+                <input id="mIdleSec" type="number" min="0" step="1" value="${esc(idleSecVal)}">
               </label>
             </div>
+            <div class="preset-row">
+              <span class="muted" style="font-size:11.5px">推荐预设：</span>
+              <button type="button" class="preset-btn ${stepMB === 5 && idleSecVal === 15 ? 'active' : ''}" data-mpreset="5:15" title="当前默认：小步快跑，测 30MB×1.3 (+9MB) 下一轮 15s 立刻生效">🧪 测试/实时 (5MB / 15s)</button>
+              <button type="button" class="preset-btn ${stepMB === 10 && idleSecVal === 30 ? 'active' : ''}" data-mpreset="10:30" title="最推荐日常拼车：约每跑 33~50MB 写入一次，极其平滑且写冲突极低">⚖ 日常均衡 (10MB / 30s)</button>
+              <button type="button" class="preset-btn ${stepMB === 25 && idleSecVal === 60 ? 'active' : ''}" data-mpreset="25:60" title="写入频率最低，适合全车极高并发；小额测试需等停流 60s 后写入">🚀 省写高并发 (25MB / 60s)</button>
+            </div>
+            <details class="adv-details" ${(cfg.defaultMinCycleBytes > 0 || cfg.defaultMinDailyBytes > 0) ? 'open' : ''}>
+              <summary>展开全局默认门槛设置（仅当「全局默认倍率 > 1」时才会用到）</summary>
+              <div class="policy-grid">
+                <label class="field" title="全局默认倍率起效的本周期门槛（GB，0 = 立即）">
+                  <span class="field-label">默认周期门槛 (GB，0=立即)</span>
+                  <input id="mDefaultCycleGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultMinCycleBytes))}">
+                </label>
+                <label class="field" title="全局默认倍率起效的单日门槛（GB，0 = 不按日）">
+                  <span class="field-label">默认单日门槛 (GB，0=不限)</span>
+                  <input id="mDefaultDailyGB" type="number" min="0" step="any" value="${esc(toGBInput(cfg.defaultMinDailyBytes))}">
+                </label>
+              </div>
+            </details>
             <div class="policy-actions">
-              <button class="sm primary" id="mSaveSettingsBtn">保存全局设置</button>
-            </div>
-            <div class="client-sub" style="margin-top:6px">
-              说明：<b>回写步长</b>指倍率额外产生的差额（例如 1.3x 跑 30 MB 会产生 +9 MB 差额，≥5 MB 就会立刻写入；不足 5 MB 的零头在停流超过「空闲收尾秒数」后自动补齐）。监控「当日/全期总流量」始终只记真实流量。
-            </div>
-          </div>
-
-          <div class="policy-box">
-            <h4><span>2. 按分组批量设置倍率（可多选分组）</span></h4>
-            <div class="policy-row" style="align-items:stretch">
-              <div id="mGroupSelectMount" style="flex:1;min-width:0"></div>
-            </div>
-            <div class="policy-grid">
-              <label class="field">
-                <span class="field-label">倍率 (1.0~5.0)</span>
-                <input id="mGroupRate" type="number" min="1" max="5" step="0.05" value="1.2">
-              </label>
-              <label class="field">
-                <span class="field-label">周期门槛 (GB，0=立即)</span>
-                <input id="mGroupCycleGB" type="number" min="0" step="any" value="40">
-              </label>
-              <label class="field">
-                <span class="field-label">单日门槛 (GB，0=不限)</span>
-                <input id="mGroupDailyGB" type="number" min="0" step="any" value="0">
-              </label>
-            </div>
-            <div class="policy-actions">
-              <button class="sm primary" id="mSaveGroupBtn">保存分组规则</button>
-            </div>
-            <div class="client-sub" style="margin-top:6px">两个门槛都填 <code>0</code> 表示立即生效；若同时填了周期与单日门槛，达到<b>任一门槛</b>即只对后续新增流量生效（绝不追溯旧流量）。</div>
-            <div class="policy-list">
-              ${groupRules.length ? groupRules.map(r => `
-                <div class="policy-item">
-                  <div>
-                    <span class="badge accent">${esc(r.scopeKey)}</span>
-                    <span class="mono" style="margin-left:6px"><b>${fmtMult(r.multiplier)}</b></span>
-                    <span class="muted" style="margin-left:6px;font-size:12px">${esc(formatThreshText(r))}</span>
-                  </div>
-                  <div style="display:flex;gap:6px">
-                    <button class="sm" data-edit-mrule="group" data-mkey="${esc(r.scopeKey)}" data-mrate="${esc(r.multiplier)}" data-mcyc="${esc(toGBInput(r.minCycleBytes))}" data-mday="${esc(toGBInput(r.minDailyBytes))}">编辑</button>
-                    <button class="sm" data-del-mrule="group" data-mkey="${esc(r.scopeKey)}">删除</button>
-                  </div>
-                </div>
-              `).join('') : '<div class="muted" style="font-size:12px">暂无分组倍率规则</div>'}
-            </div>
-          </div>
-
-          <div class="policy-box">
-            <h4><span>3. 单个 / 批量客户端独立覆盖（优先级高于分组）</span></h4>
-            <div class="policy-row" style="align-items:stretch">
-              <div id="mClientSelectMount" style="flex:1;min-width:0"></div>
-            </div>
-            <div class="policy-grid">
-              <label class="field">
-                <span class="field-label">倍率 (1.0~5.0)</span>
-                <input id="mClientRate" type="number" min="1" max="5" step="0.05" value="1.3">
-              </label>
-              <label class="field">
-                <span class="field-label">周期门槛 (GB，0=立即)</span>
-                <input id="mClientCycleGB" type="number" min="0" step="any" value="0">
-              </label>
-              <label class="field">
-                <span class="field-label">单日门槛 (GB，0=不限)</span>
-                <input id="mClientDailyGB" type="number" min="0" step="any" value="0">
-              </label>
-            </div>
-            <div class="policy-actions">
-              <button class="sm primary" id="mSaveClientBtn">保存客户端规则</button>
-            </div>
-            <div class="client-sub" style="margin-top:6px">填入 <code>1.0</code> 表示明确豁免该客户端（覆盖所在分组规则）；点「恢复继承」则删除独立规则。</div>
-            <div class="policy-list">
-              ${clientRules.length ? clientRules.map(r => `
-                <div class="policy-item">
-                  <div>
-                    <strong>${esc(r.scopeKey)}</strong>
-                    <span class="mono" style="margin-left:6px"><b>${fmtMult(r.multiplier)}</b></span>
-                    <span class="muted" style="margin-left:6px;font-size:12px">${esc(formatThreshText(r))}</span>
-                  </div>
-                  <div style="display:flex;gap:6px">
-                    <button class="sm" data-edit-mrule="client" data-mkey="${esc(r.scopeKey)}" data-mrate="${esc(r.multiplier)}" data-mcyc="${esc(toGBInput(r.minCycleBytes))}" data-mday="${esc(toGBInput(r.minDailyBytes))}">编辑</button>
-                    <button class="sm" data-del-mrule="client" data-mkey="${esc(r.scopeKey)}">恢复继承</button>
-                  </div>
-                </div>
-              `).join('') : '<div class="muted" style="font-size:12px">暂无单客户端覆盖规则</div>'}
+              <button class="sm primary" id="mSaveSettingsBtn">保存步骤 1 设置</button>
             </div>
           </div>
 
           <div class="policy-box">
             <h4>
-              <span>4. 本周期倍率账本 &amp; 待写入队列 (${states.length})</span>
-              ${states.some(s => (s.pendingUp || 0) + (s.pendingDown || 0) > 0) ? '<button class="sm" id="mClearAllPendingBtn">清空全部待补队列</button>' : ''}
+              <span class="step-title"><span class="step-num">2</span><span>设置倍率对象（客户端 / 分组同级选择）</span></span>
+              <div class="seg-switch" role="tablist">
+                <button type="button" class="seg-btn ${mMode === 'client' ? 'active' : ''}" data-mmode="client">👤 指定客户端</button>
+                <button type="button" class="seg-btn ${mMode === 'group' ? 'active' : ''}" data-mmode="group">🏷 按分组批量</button>
+              </div>
             </h4>
+            <div class="policy-row" style="align-items:stretch">
+              <div id="mTargetSelectMount" style="flex:1;min-width:0"></div>
+            </div>
+            <div class="policy-grid">
+              <label class="field" title="${mMode === 'client' ? '填 1.0 可明确豁免该客户端（覆盖其所在分组的倍率）' : '该分组内客户端达到门槛后的计费倍率'}">
+                <span class="field-label">倍率 (1.0~5.0)</span>
+                <input id="mRuleRate" type="number" min="1" max="5" step="0.05" value="${mMode === 'client' ? '1.3' : '1.2'}">
+              </label>
+              <label class="field" title="当前周期真实流量达到此值后才开始乘倍率；填 0 表示从现在起立即生效（绝不追溯历史旧流量）">
+                <span class="field-label">周期门槛 (GB，0=立即)</span>
+                <input id="mRuleCycleGB" type="number" min="0" step="any" value="${mMode === 'client' ? '0' : '40'}">
+              </label>
+              <label class="field" title="今日真实流量达到此值后也开始乘倍率；填 0 表示不按单日触发">
+                <span class="field-label">单日门槛 (GB，0=不限)</span>
+                <input id="mRuleDailyGB" type="number" min="0" step="any" value="0">
+              </label>
+            </div>
+            <div class="policy-actions">
+              <button class="sm primary" id="mSaveRuleBtn">保存${mMode === 'client' ? '客户端' : '分组'}规则</button>
+            </div>
+            <div class="client-sub" style="margin-top:6px">
+              优先级：<b>单个客户端</b>（填 <code>1.0</code> 可豁免） &gt; <b>分组</b> &gt; <b>全局默认</b>。两个门槛都填 <code>0</code> 即刻生效；填了门槛则<b>达任一门槛后仅对后续新增流量生效</b>。
+            </div>
+            <div class="policy-list">
+              ${allMultRules.length ? allMultRules.map(r => `
+                <div class="policy-item">
+                  <div>
+                    <span class="badge ${r._kind === 'client' ? 'amber' : 'accent'}">${r._kind === 'client' ? '客户端 · 优先' : '分组'}</span>
+                    <strong style="margin-left:5px">${esc(r.scopeKey)}</strong>
+                    <span class="mono" style="margin-left:6px"><b>${fmtMult(r.multiplier)}</b></span>
+                    <span class="muted" style="margin-left:6px;font-size:12px">${esc(formatThreshText(r))}</span>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button class="sm" data-edit-mrule="${r._kind}" data-mkey="${esc(r.scopeKey)}" data-mrate="${esc(r.multiplier)}" data-mcyc="${esc(toGBInput(r.minCycleBytes))}" data-mday="${esc(toGBInput(r.minDailyBytes))}">编辑</button>
+                    <button class="sm" data-del-mrule="${r._kind}" data-mkey="${esc(r.scopeKey)}">${r._kind === 'client' ? '恢复继承' : '删除'}</button>
+                  </div>
+                </div>
+              `).join('') : '<div class="muted" style="font-size:12px">暂无分组或客户端倍率规则（目前全员均为 1.0x）</div>'}
+            </div>
+          </div>
+
+          <div class="policy-box">
+            <h4>
+              <span class="step-title"><span class="step-num">3</span><span>本周期倍率账本 &amp; 待写入队列 (${states.length})</span></span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="sm" id="mFlushBtn" title="立刻把下方标有「待补 +XX」的暂存差额提前写进 3x-ui 面板（不需要等攒满步长或空闲收尾；若当前无待补则无需同步）">↻ 立即同步待写入${pendingClientsCount ? ` (${pendingClientsCount})` : ''}</button>
+                ${pendingClientsCount > 0 ? '<button class="sm" id="mClearAllPendingBtn" title="丢弃队列中尚未写进 3x-ui 的差额（已写入面板的历史数据不变）">清空待补</button>' : ''}
+              </div>
+            </h4>
+            <div class="client-sub" style="margin-bottom:6px">监控「当日/全期总流量」始终记真实 Xray 流量；此处展示每个账号本周期实际消耗、已注入 3x-ui 的倍率差额、以及暂存在队列中等待同步的零头。</div>
             <div class="policy-list">
               ${states.length ? states.map(s => {
                 const pend = (s.pendingUp || 0) + (s.pendingDown || 0);
@@ -3186,7 +3218,7 @@
                     ${pend > 0 ? `<div><button class="sm" data-clear-pending="${esc(s.email)}">清空待补</button></div>` : ''}
                   </div>
                 `;
-              }).join('') : '<div class="muted" style="font-size:12px">暂无已记录的倍率账本或待写入队列</div>'}
+              }).join('') : '<div class="muted" style="font-size:12px">暂无已注入或待写入的倍率账本</div>'}
             </div>
           </div>
         `;
@@ -3198,6 +3230,23 @@
           showToast(msg);
           await loadOverview();
         };
+
+        body.querySelectorAll('[data-mmode]').forEach(btn => {
+          btn.onclick = () => {
+            state.multRuleMode = btn.dataset.mmode === 'group' ? 'group' : 'client';
+            renderPolicyTab();
+          };
+        });
+
+        body.querySelectorAll('[data-mpreset]').forEach(btn => {
+          btn.onclick = () => {
+            const [sMB, iSec] = String(btn.dataset.mpreset || '5:15').split(':');
+            if ($('mFlushStepMB')) $('mFlushStepMB').value = sMB;
+            if ($('mIdleSec')) $('mIdleSec').value = iSec;
+            body.querySelectorAll('[data-mpreset]').forEach(b => b.classList.toggle('active', b === btn));
+            showToast(`已填入预设：步长 ${sMB} MB / 空闲 ${iSec} 秒（记得点「保存步骤 1 设置」生效）`);
+          };
+        });
 
         const quickEnableMultBtn = $('mQuickEnableBtn');
         if (quickEnableMultBtn) {
@@ -3254,10 +3303,16 @@
               idleFlushSeconds: Math.round(idleVal),
             }),
           });
-          await applyMultResp(res, '全局倍率设置已保存');
+          await applyMultResp(res, '步骤 1 倍率设置已保存');
         };
 
         $('mFlushBtn').onclick = async () => {
+          if (!cfg.enabled) {
+            return showToast('总开关未开启，请先开启「第 1 步」流量倍率总开关');
+          }
+          if (pendingClientsCount === 0) {
+            return showToast('当前待写入队列为空，无需同步（产生新流量并存在「待补」余额时才会写入）');
+          }
           try {
             const res = await apiFetch('./api/multiplier/flush', { method: 'POST' });
             const flushed = (res?.flush?.flushed || []).length;
@@ -3268,66 +3323,54 @@
           }
         };
 
-        const mGroupPicker = createTagSelect($('mGroupSelectMount'), {
-          options: buildGroupOptions(groupRules.map(r => r.scopeKey)),
-          placeholder: '点击下拉多选分组（也可输入分组名回车）...',
-        });
-        const mClientPicker = createTagSelect($('mClientSelectMount'), {
-          options: clientOptions,
-          selected: state.policyPrefillClient ? [state.policyPrefillClient] : [],
-          placeholder: '点击下拉多选客户端（支持搜索或回车添加）...',
+        const mPicker = createTagSelect($('mTargetSelectMount'), {
+          options: mMode === 'group' ? buildGroupOptions(groupRules.map(r => r.scopeKey)) : clientOptions,
+          selected: mMode === 'client' && state.policyPrefillClient ? [state.policyPrefillClient] : [],
+          placeholder: mMode === 'group' ? '点击下拉多选分组（也可输入分组名回车）...' : '点击下拉多选客户端（支持搜索或回车添加）...',
         });
 
-        $('mSaveGroupBtn').onclick = async () => {
-          const keys = mGroupPicker.getValues();
-          const rate = parseRate($('mGroupRate').value);
-          const cycB = parseGBToBytes($('mGroupCycleGB').value);
-          const dayB = parseGBToBytes($('mGroupDailyGB').value);
-          if (!keys.length) return showToast('请选择或输入至少一个分组名');
+        $('mSaveRuleBtn').onclick = async () => {
+          const keys = mPicker.getValues();
+          const rate = parseRate($('mRuleRate').value);
+          const cycB = parseGBToBytes($('mRuleCycleGB').value);
+          const dayB = parseGBToBytes($('mRuleDailyGB').value);
+          if (!keys.length) return showToast(mMode === 'group' ? '请选择或输入至少一个分组名' : '请选择或输入至少一个客户端邮箱');
           if (rate === null) return showToast('倍率必须在 1.0 ~ 5.0 之间');
           if (cycB === null || dayB === null) return showToast('门槛 GB 必须是非负数字');
           await ensureMultEnabledIfNeeded();
           const res = await apiFetch('./api/multiplier/rule', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ scopeType: 'group', scopeKeys: keys, multiplier: rate, minCycleBytes: cycB, minDailyBytes: dayB }),
+            body: JSON.stringify({ scopeType: mMode, scopeKeys: keys, multiplier: rate, minCycleBytes: cycB, minDailyBytes: dayB }),
           });
-          await applyMultResp(res, '分组倍率规则已保存');
-        };
-
-        $('mSaveClientBtn').onclick = async () => {
-          const keys = mClientPicker.getValues();
-          const rate = parseRate($('mClientRate').value);
-          const cycB = parseGBToBytes($('mClientCycleGB').value);
-          const dayB = parseGBToBytes($('mClientDailyGB').value);
-          if (!keys.length) return showToast('请选择或输入至少一个客户端邮箱');
-          if (rate === null) return showToast('倍率必须在 1.0 ~ 5.0 之间');
-          if (cycB === null || dayB === null) return showToast('门槛 GB 必须是非负数字');
-          await ensureMultEnabledIfNeeded();
-          const res = await apiFetch('./api/multiplier/rule', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ scopeType: 'client', scopeKeys: keys, multiplier: rate, minCycleBytes: cycB, minDailyBytes: dayB }),
-          });
-          state.policyPrefillClient = '';
-          await applyMultResp(res, '客户端倍率规则已保存');
+          if (mMode === 'client') state.policyPrefillClient = '';
+          await applyMultResp(res, `${mMode === 'client' ? '客户端' : '分组'}倍率规则已保存`);
         };
 
         body.querySelectorAll('[data-edit-mrule]').forEach(btn => {
           btn.onclick = () => {
-            if (btn.dataset.editMrule === 'group') {
-              mGroupPicker.setValues([btn.dataset.mkey]);
-              $('mGroupRate').value = btn.dataset.mrate;
-              $('mGroupCycleGB').value = btn.dataset.mcyc;
-              $('mGroupDailyGB').value = btn.dataset.mday;
-              $('mGroupRate').focus();
-            } else {
-              mClientPicker.setValues([btn.dataset.mkey]);
-              $('mClientRate').value = btn.dataset.mrate;
-              $('mClientCycleGB').value = btn.dataset.mcyc;
-              $('mClientDailyGB').value = btn.dataset.mday;
-              $('mClientRate').focus();
+            const kind = btn.dataset.editMrule === 'group' ? 'group' : 'client';
+            const key = btn.dataset.mkey;
+            const rate = btn.dataset.mrate;
+            const cyc = btn.dataset.mcyc;
+            const day = btn.dataset.mday;
+            if (state.multRuleMode !== kind) {
+              state.multRuleMode = kind;
+              if (kind === 'client') state.policyPrefillClient = key;
+              renderPolicyTab();
+              setTimeout(() => {
+                if ($('mRuleRate')) $('mRuleRate').value = rate;
+                if ($('mRuleCycleGB')) $('mRuleCycleGB').value = cyc;
+                if ($('mRuleDailyGB')) $('mRuleDailyGB').value = day;
+                if ($('mRuleRate')) $('mRuleRate').focus();
+              }, 0);
+              return;
             }
+            mPicker.setValues([key]);
+            $('mRuleRate').value = rate;
+            $('mRuleCycleGB').value = cyc;
+            $('mRuleDailyGB').value = day;
+            $('mRuleRate').focus();
           };
         });
 

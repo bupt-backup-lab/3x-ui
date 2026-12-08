@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         3x-ui 历史流量统计 & 监控增强
 // @namespace    https://github.com/MHSanaei/3x-ui
-// @version      2.5.0
+// @version      2.5.1
 // @description  单悬浮按钮接入 3x-ui 历史流量(usageHistory)与已用流量设置 + xui-monitor 深度监控(今日日限额/24h速率/在用IP/域名/自动标签)，数据异常绝不静默伪造零值，支持暗色模式且绝不修改原页面表格排版
 // @match        *://*/*/panel/*
 // @match        *://*/panel/*
@@ -710,7 +710,7 @@
           <div style="font-size:15px;font-weight:700">3x-ui 历史流量 & 行为监控</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <button type="button" class="xm-btn sm" id="xm-theme-toggle">🌙 暗色</button>
-            <button type="button" class="xm-btn sm" id="xm-refresh-all">↻ 刷新</button>
+            <button type="button" class="xm-btn sm" id="xm-refresh-all" title="同时向两处拉取最新数据：① 向 3x-ui 面板拉取最新当前周期流量/配额/分组；② 向 xui-monitor 服务拉取最新今日真实流量、全期累计、日限额与在用 IP/域名（如在单客户端详情页，同步刷新曲线与明细）">↻ 刷新</button>
             <button type="button" class="xm-btn sm" id="xm-open-web" title="在新标签页打开完整监控面板">↗ 独立面板</button>
             <button type="button" class="xm-btn sm" id="xm-close">✕ 关闭</button>
           </div>
@@ -1124,7 +1124,7 @@
               <option value="ipCount:desc" ${uiState.sortKey === 'ipCount' ? 'selected' : ''}>按历史 IP 数 ↓</option>
               <option value="email:asc" ${uiState.sortKey === 'email' ? 'selected' : ''}>按名称 A-Z</option>
             </select>
-            <button type="button" class="xm-btn sm" id="xm-sync-native" title="强制拉取 3x-ui 原生 usageHistory 重置周期归档">🔄 同步原生归档</button>
+            <button type="button" class="xm-btn sm" id="xm-sync-native" title="强制逐个向 3x-ui 拉取原生 usageHistory 跨周期历史归档（较慢；正常已配置 xui-monitor 时无需点击）">🔄 同步原生归档</button>
           </div>
         </div>
         <div id="xm-ov-dynamic"></div>

@@ -2276,7 +2276,7 @@
       const nginxSnippet =
 `# 在 3x-ui 订阅页面的 Nginx location 块中添加（需要时随时启用）：
 proxy_set_header Accept-Encoding "";
-sub_filter '</head>' '<script defer src="${basePath}/sub-widget.js" data-api="${basePath}/api/public/sub-info"><${'/' + 'script}></head>';
+sub_filter '</head>' '<script defer src="${basePath}/sub-widget.js" data-api="${basePath}/api/public/sub-info"><${'/' + 'script'}></head>';
 sub_filter_once on;
 sub_filter_types text/html;`;
 

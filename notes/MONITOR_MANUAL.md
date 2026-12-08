@@ -1,79 +1,60 @@
 # xui-monitor 核心版本文档、更新日志与完整使用指南
 
-> 本文档统一汇总 `xui-monitor` 的功能原理、部署与运维方式，以及自 **v2.5.9**、**v2.6.0** 至 **v2.7.x / v2.8.0** 的详细版本演进与使用说明。后续所有新版本发布、新增能力与参数变更均直接在本文件中持续追加维护。
+> 本文档统一汇总 `xui-monitor` 的功能原理、部署与运维方式，以及仅保留的核心稳定版本：**v2.5.9**、**v2.6.0** 与 **v2.8.0** 的完整演进与使用说明。后续所有新版本发布、新增能力与参数变更均直接在本文件中持续追加维护。
 
 ---
 
 ## 目录
 
-1. [版本更新日志（v2.5.9 ～ v2.8.0）](#1-版本更新日志v259--v280)
+1. [版本更新日志（v2.5.9 / v2.6.0 / v2.8.0）](#1-版本更新日志v259--v260--v280)
 2. [系统架构与双账本核心原理](#2-系统架构与双账本核心原理)
 3. [核心功能使用说明（倍率 / 日限额 / 订阅防刷 / 公告）](#3-核心功能使用说明倍率--日限额--订阅防刷--公告)
 4. [网页端与油猴脚本各按钮口径对照](#4-网页端与油猴脚本各按钮口径对照)
 5. [前置配置（3x-ui Token 与 Xray 日志）](#5-前置配置3x-ui-token-与-xray-日志)
 6. [安装、按版本升级/回退、日志与卸载](#6-安装按版本升级回退日志与卸载)
-7. [Nginx 反向代理、零暴露订阅挂件与防刷限流配置](#7-nginx-反向代理零暴露订阅挂件与防刷限流配置)
+7. [Nginx 反向代理、零暴露订阅挂件与防刷限流完整模板](#7-nginx-反向代理零暴露订阅挂件与防刷限流完整模板)
 8. [性能开销、数据保留与测速差异说明](#8-性能开销数据保留与测速差异说明)
 
 ---
 
-## 1. 版本更新日志（v2.5.9 ～ v2.8.0）
+## 1. 版本更新日志（v2.5.9 / v2.6.0 / v2.8.0）
 
-> 约定：每次发布新版本，请在本节顶部新增一节 `### vX.Y.Z`，写明 Release Tag、核心改动、数据库/配置兼容说明与使用注意事项。
+> 约定：每次发布新版本，请在本节顶部新增一节 `### vX.Y.Z`，写明 Release Tag、核心改动、数据库/配置兼容说明与使用注意事项。（已清理早期的 `v2.7.x` 过渡测试版本，生产仅保留 `v2.5.9`、`v2.6.0` 与整合完善的 `v2.8.0`。）
 
-### v2.8.0（Tag：`monitor-v2.8.0`）— 当前最新
-- **1. 日限额与流量倍率联动（默认开启，可随时开关）**：
-  - `daily_traffic` 表新增 `billed_up`、`billed_down` 列（兼容升级自动将既有行回填为 `up`/`down`）；
-  - 在采集快照产生实际增量的当刻，同步记录「实际增量 + 按当时规则折算出的倍率额外差额」到 `billed_up/down`；
-  - 开关 **「与流量倍率联动」**（`quota_include_multiplier`，默认开启）：设 `1 GB/天 + 2x 倍率` 时，客户端真实跑满 **`500 MB`** 即折算满 `1.00 GB` 并触发日限额自动暂停；监控后台首页的「今日流量 / 全期总流量」仍严格保持 **100% 真实 Xray 流量**；
-  - **跨零点严格隔离**：即便前一天停用时还留有 `待补` 倍率零头到次日 `00:00` 才写入 `3x-ui` 总配额，也绝不会错算进第二天的日限额中。
-- **2. 订阅页「日限额进度展示」默认关闭且不建议开启**：
-  - 新增 `quota_show_on_sub` 开关（默认 `false`），放在「⏱ 每日限额 → 第 1 步」并带明确警示与二次确认；
-  - 关闭时，`/api/public/sub-info` 不返回日限额、今日用量与日限暂停字段，订阅页挂件只展示 **📢 订阅公告**（不影响后台实际每日限额执行）。
-- **3. 采样提速与停用优先级优化（压缩高带宽满速过冲误差）**：
-  - `TRAFFIC_INTERVAL` 默认轮询周期从 `15s` 下调至 **`5s`**（最低允许 `5s`）；
-  - 主循环改为「采集入库 → **立即执行日限额检查并停用超额账号** → 再执行倍率 `updateTraffic` 写回」，减少高网速下载时的等待延迟。
-- **4. 订阅页防高频点击 / 防刷 / 防 CC 保护**：
-  - 服务端新增 `SUB_INFO_COOLDOWN_SECONDS`（默认 `10` 秒，`0` 为关闭）：同一 IP + 同一 `subId` 在冷却窗口内重复访问 `/api/public/sub-info` 返回 HTTP `429` + `Retry-After`，且单 IP 在一个周期内最多只允许试探 `12` 个不同 `subId`（防枚举扫描）；
-  - 前端 [web/sub-widget.js](../web/sub-widget.js) 新增 `sessionStorage` 短缓存与 `429` 优雅降级；
-  - [deploy/nginx-sub-notice.conf.example](../deploy/nginx-sub-notice.conf.example) 与后台 Nginx 片段内置 `limit_req_zone` 硬限流参考模板。
-- **5. 文档体系整理**：
-  - 所有版本文档、使用手册与后续变更统一收口到本文件，彻底移除外部暴露的 Markdown 文件。
-
-### v2.7.2（Tag：`monitor-v2.7.2`）
-- **三步式策略抽屉重构 & 桌面/移动端独立排版优化**：
-  - 电脑端采用宽抽屉（`min(920px, 95vw)`），手机端（`<=760px`）自动适配为两行规整工具栏、全屏抽屉、等宽三标签页（带开关状态点 `●`/`○`）与全宽单列表单；
-  - 抽屉头部强制高亮提醒：**必须开启对应「第 1 步总开关」，规则才会生效**；
-  - 「⏱ 每日限额」与「⚖ 流量倍率」统一为 **1（总开关与默认参数）→ 2（分组/客户端同级分段切换设置）→ 3（执行状态与账本）**，并将 `↻ 立即同步待写入` 移至第 3 步队列标题栏并显示待写人数；
-  - 在流量倍率第 1 步加入 3 组一键推荐预设：`5MB / 15s`（测试/实时）、`10MB / 30s`（日常均衡推荐）、`25MB / 60s`（省写高并发）。
-- **详细悬浮说明（`title`）**：
-  - 为 Web UI 首页「↻ 刷新」「⏱ 自动」及 Violentmonkey 油猴脚本（升至 `2.5.1`）工具栏「↻ 刷新」「🔄 同步原生归档」补充明确的数据来源与统计口径说明。
-
-### v2.7.1（Tag：`monitor-v2.7.1`）
-- **默认值调优 & 易错提醒**：
-  - 倍率默认回写步长由 `25 MB` 下调为 **`5 MB`**，空闲收尾由 `30s` 下调为 **`15s`**；
-  - 未开启总开关时在策略页顶部弹出醒目提醒与一键开启按钮，保存规则时弹窗引导一并启用总开关；
-  - 增设巡检与倍率回写最近一次执行摘要/错误诊断条；
-  - 后端新增 `coalesceSnapshotClients`，修复同一客户端 `email` 跨多个入站时被覆盖漏记的问题；
-  - 修复移动端参数表单挤成一列错位的问题。
-
-### v2.7.0（Tag：`monitor-v2.7.0`）
-- **动态流量倍率核心上线（双账本隔离架构）**：
-  - 新增 `multiplier.go` 与数据库表 `traffic_multiplier_rules` / `traffic_multiplier_state`；
-  - 支持按 **单客户端（`1.0x` 可明确豁免分组） > 分组 > 全局默认** 设置 `1.0x ~ 5.0x` 倍率；
+### v2.8.0（Tag：`monitor-v2.8.0`）— 当前完整生产版（日限额 + 动态倍率 + 防刷 + 三步 UI）
+在 `v2.6.0` 基础上完整整合 **动态流量倍率**、**日限额联动**、**订阅防高频访问** 与 **桌面/移动端重构界面**：
+- **1. 动态流量倍率（`1.0x ~ 5.0x`）与双账本严格隔离**：
+  - 新增 `multiplier.go`、`traffic_multiplier_rules` 与 `traffic_multiplier_state` 表；
+  - 优先级：**单个客户端（填 `1.0` 可明确豁免分组） > 分组 > 全局默认（`1` = 不影响其他人）**；
   - 支持 **周期门槛（GB）** 与 **单日门槛（GB）**，达到任一门槛后仅对后续新增增量生效，**绝不追溯历史旧流量**；
-  - 通过 **回写步长 + 空闲收尾** 调用 `3x-ui` `/panel/api/clients/updateTraffic/<email>` 平滑补写额外差额，同时同步推进 `last_raw_up/down` 防止下一轮重复叠加，保证 `xui-monitor` 真实账本 100% 不被污染；
-  - 新增 `ResetCount` 识别与客户端流量重置后的周期账本清零保护，全期累计完整保留。
+  - 通过 **回写步长（默认 `5 MB`）+ 空闲收尾（默认 `15 秒`）** 调用 `3x-ui` `/panel/api/clients/updateTraffic/<email>` 平滑补写差额，同一事务同步推进本地 `last_raw_up/down` 防止重复计费；监控首页与账本的「实际」列永远保持 **100% 真实 Xray 流量**；
+  - 支持同一 `email` 跨多入站合并去重（`coalesceSnapshotClients`）、`ResetCount` 重置保护及清零后保留全期累计。
+- **2. 日限额与流量倍率联动（默认开启，可随时开关）**：
+  - `daily_traffic` 新增 `billed_up`、`billed_down` 列（兼容升级自动回填历史行），在增量产出当刻同步记入「真实增量 + 倍率额外差额」；
+  - 开启 **「与流量倍率联动」**（`quota_include_multiplier`，默认开启）：例如设 `1 GB/天 + 2x 倍率`，真实跑满 `500 MB` 即折算满 `1.00 GB` 触发停用；且昨日留在「待补」队列的尾差次日写入 `3x-ui` 总配额时**绝不会错算成第二天的日限额**。
+- **3. 订阅页「日限额进度展示」默认关闭且不建议开启**：
+  - 新增 `quota_show_on_sub` 开关（默认 `false`），放在「⏱ 每日限额 → 第 1 步」并附二次确认；
+  - 关闭时 `/api/public/sub-info` 不再向公开订阅页返回今日已用、限额与日限暂停状态，仅渲染 **📢 订阅公告**，不影响后台实际每日限额执行。
+- **4. 采样提速与停用优先级优化（压低高带宽满速过冲）**：
+  - `TRAFFIC_INTERVAL` 默认周期缩短为 **`5s`**（最低 `5s`）；
+  - 采集周期内先执行日限额检查并立刻停用超额账号，再写入倍率差额。
+- **5. 订阅页防高频点击 / 防刷 / 防 CC 双层保护**：
+  - 后端 `/api/public/sub-info` 新增 `SUB_INFO_COOLDOWN_SECONDS=10`（同一 IP + 同 `subId` 冷却期重复请求返回 `429` + `Retry-After`，且单 IP 窗口内超过 12 个不同 `subId` 直接拦截枚举扫描）；
+  - 前端 [web/sub-widget.js](../web/sub-widget.js) 新增 `sessionStorage` 短缓存与 `429` 优雅降级；
+  - [deploy/nginx-sub-notice.conf.example](../deploy/nginx-sub-notice.conf.example) 与第 7 节提供 Nginx `limit_req_zone` 硬防刷与脱敏反代完整模板。
+- **6. 桌面 / 移动端三步式策略 UI & 详尽提示**：
+  - 策略抽屉统一改为 **1（总开关与推荐预设 `5MB/15s`、`10MB/30s`、`25MB/60s`）→ 2（分组/客户端同级切换）→ 3（执行状态与倍率账本队列）**；手机端自适应两行工具栏与全宽表单；
+  - 为 Web UI 刷新/自动刷新、油猴脚本（`2.5.1`）刷新/同步按钮以及规则列表「编辑 / 恢复继承」按钮补充完整 `title` 悬浮说明。
 
-### v2.6.0（Tag：`monitor-v2.6.0`）
-- **订阅公告「复制发布」工作流与编辑标识清晰化**：
-  - 为已有订阅公告卡片增加 **「复制」** 按钮：点击后自动带入原标题与正文，允许重新多选多个目标分组或客户端一键批量发布到其它组；
-  - **编辑锁定提示**：在进入复制发布模式时锁定来源目标勾选标记，并明确区分「编辑已有通知」与「新建/复制发布通知」的范围标签。
+### v2.6.0（Tag：`monitor-v2.6.0`）— 订阅公告复制批量发布版（无流量倍率）
+- 在 `v2.5.9`（每日限额 + 安全 Markdown 公告）基础上新增：
+  - **公告「复制」批量发布工作流**：已有公告支持一键复制标题与正文，复制模式锁定源目标勾选标记并可重新多选其它分组或客户端批量发布；
+  - 明确区分「编辑已有通知」与「复制/新建发布」范围标识。
 
-### v2.5.9（Tag：`monitor-v2.5.9`）
-- **订阅公告安全 Markdown 渲染 & 所见即所得编辑器**：
-  - 后端/前端挂件 [web/sub-widget.js](../web/sub-widget.js) 实现白名单安全 Markdown 解析：支持标题（`# ~ ###`）、**加粗**、*斜体*、`~~删除线~~`、`` `行内代码` ``、无序/有序列表、引用 `>`、分割线 `---` 与超链接 `[文字](https://...)`（严格过滤仅允许 `http://`、`https://` 或 `/` 相对路径，阻止 `javascript:` 等 XSS 载荷），并向下兼容纯文本单回车换行；
-  - 管理后台公告编辑器新增 **可点击快捷格式工具栏** 与 **实时草稿预览区**。
+### v2.5.9（Tag：`monitor-v2.5.9`）— 日限额 + 安全 Markdown 订阅公告稳定基础版（无流量倍率）
+- 包含基础监控、每日限额控制（按组/个人超额停用与次日 0 点恢复）及订阅页分组通知挂件（不含动态流量倍率）：
+  - 重点实现 [web/sub-widget.js](../web/sub-widget.js) 的白名单安全 Markdown 渲染（支持标题、`加粗`、`斜体`、`删除线`、`行内代码`、有序/无序列表、引用、分割线及 `http(s)` 安全链接，阻止 `javascript:` 等 XSS）；
+  - 后台公告编辑器配备快捷格式工具栏与实时草稿预览，支持 Nginx 同源精确双路径反代（`/_sub_notice.js` 与 `/_sub_notice_info`）隐藏监控后台地址。
 
 ---
 
@@ -240,60 +221,189 @@ bash <(curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-mo
 
 ---
 
-## 7. Nginx 反向代理、零暴露订阅挂件与防刷限流配置
+## 7. Nginx 反向代理、零暴露订阅挂件与防刷限流完整模板
 
-### 7.1 监控后台反代（[deploy/nginx-subpath.conf.example](../deploy/nginx-subpath.conf.example)）
+以下提供可直接落地的**脱敏生产级双站点 Nginx 配置模板**（分别对应「`3x-ui` 订阅与面板站」和「`xui-monitor` 独立监控站」）。请把示例域名、路径、证书路径及端口（如 `3x-ui` 订阅/面板映射端口与 `MONITOR_LISTEN` 端口）替换为您服务器的实际值。
+
+### 7.1 第一步：在 `nginx.conf` 的 `http { ... }` 块定义防刷限流区
+
 ```nginx
-location = /your_secret_monitor_path {
-    return 301 https://$host/your_secret_monitor_path/;
-}
-location ^~ /your_secret_monitor_path/ {
-    proxy_pass http://127.0.0.1:8090;
-    proxy_http_version 1.1;
-    proxy_set_header Host               $host;
-    proxy_set_header X-Real-IP          $remote_addr;
-    proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto  $scheme;
-    proxy_set_header X-Forwarded-Scheme $scheme;
-    proxy_set_header X-Forwarded-Host   $host;
-}
-```
-
-### 7.2 订阅页零暴露挂件 + 防刷限流（[deploy/nginx-sub-notice.conf.example](../deploy/nginx-sub-notice.conf.example)）
-
-1. **在 `nginx.conf` 的 `http { ... }` 块顶部** 定义每 IP 速率限制区（每 10 秒 1 次 = `6r/m`）：
-```nginx
+# 每个访客 IP 访问公开订阅页/公告接口：默认 10 秒 1 次（6r/m），允许少量并发 burst 避免误伤首次加载
 limit_req_zone $binary_remote_addr zone=sub_limit:10m rate=6r/m;
+
+# 若 Nginx 位于 Cloudflare 等 CDN 后面，务必配置 set_real_ip_from + real_ip_header CF-Connecting-IP;
+# 否则 $binary_remote_addr 会变成 CDN 节点 IP，导致多用户共享同一限流配额。
 ```
 
-2. **在 `3x-ui` 订阅站点的 HTTPS `server { ... }` 块内**加入同源双路径精确转发（浏览器源码与 F12 看不到监控域名与真实后台路径）：
+### 7.2 第二步：`3x-ui` 订阅与面板站完整反代配置（含零暴露挂件 + 防高频点击 + 伪装站）
+
 ```nginx
-location = /_sub_notice.js {
-    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/sub-widget.js;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
+# 3x-ui -> sub.example.com
+server {
+    listen 80;
+    listen [::]:80;
+    server_name sub.example.com;
+    server_tokens off;
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
 }
 
-location = /_sub_notice_info {
-    limit_req zone=sub_limit burst=3 nodelay;
-    limit_req_status 429;
-    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/api/public/sub-info;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name sub.example.com;
+    server_tokens off;
+
+    ssl_certificate     /path/to/ssl/server.crt;
+    ssl_certificate_key /path/to/ssl/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 10m;
+    ssl_prefer_server_ciphers off;
+
+    # 已在 3x-ui 容器设置 XUI_SKIP_HSTS="true" 时由 Nginx 统一输出安全头
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    access_log /var/log/nginx/3xui.access.log;
+    error_log  /var/log/nginx/3xui.error.log;
+    client_max_body_size 100M;
+
+    # 1) 同源精确转发挂件与公开接口（浏览器源码与 F12 看不到监控域名与真实管理路径）
+    #    注意把 8090 改为 MONITOR_LISTEN 实际端口，把 /your_secret_monitor_path 改为 MONITOR_BASE_PATH
+    location = /_sub_notice.js {
+        proxy_pass http://127.0.0.1:8090/your_secret_monitor_path/sub-widget.js;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+    }
+
+    location = /_sub_notice_info {
+        limit_req zone=sub_limit burst=3 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8090/your_secret_monitor_path/api/public/sub-info;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # 2) 订阅服务反代（宿主机映射端口示例 2096；如自定义路径请同步修改正则）
+    location ~ ^/(your_sub_path|json|clash|mihomo|clash-legacy)/ {
+        # 防高频刷新与 CC 攻击；burst=4 容许浏览器与客户端正常导入请求，不拦截普通用户
+        limit_req zone=sub_limit burst=4 nodelay;
+        limit_req_status 429;
+
+        proxy_pass http://127.0.0.1:2096;
+        proxy_http_version 1.1;
+        proxy_set_header Host               $host;
+        proxy_set_header X-Real-IP          $remote_addr;
+        proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto  $scheme;
+        proxy_set_header X-Forwarded-Scheme $scheme;
+        proxy_set_header X-Forwarded-Host   $host;
+
+        # 注入零暴露前端挂件（无需写 sub_filter_types text/html; 以免出现重复 MIME 警告）
+        proxy_set_header Accept-Encoding "";
+        sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"></script></head>';
+        sub_filter_once on;
+    }
+
+    # 3) 3x-ui 管理面板反代（宿主机映射端口示例 2053；随机路径更隐蔽）
+    location = /your_3xui_panel_path {
+        return 301 https://$host/your_3xui_panel_path/;
+    }
+
+    location ^~ /your_3xui_panel_path/ {
+        proxy_pass http://127.0.0.1:2053;
+        proxy_set_header Host               $host;
+        proxy_set_header X-Real-IP          $remote_addr;
+        proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto  $scheme;
+        proxy_set_header X-Forwarded-Scheme $scheme;
+        proxy_set_header X-Forwarded-Host   $host;
+
+        # 需在 Nginx http{} 中配置 map $http_upgrade $ws_conn_upgrade（如 00-websocket-map.conf）
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade    $http_upgrade;
+        proxy_set_header Connection $ws_conn_upgrade;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout    3600s;
+        proxy_send_timeout    3600s;
+    }
+
+    # 4) 其余根路径返回伪装静态页（或 return 404;）
+    location / {
+        root /var/www/site;
+        index index.html;
+        try_files $uri $uri/ /index.html;
+    }
 }
 ```
 
-3. **在反代 `3x-ui` 订阅路径的 `location` 内**加入注入与防刷指令（注意：**不要把 `limit_req` 加到您的监控管理后台路径上**）：
+### 7.3 第三步：`xui-monitor` 独立管理站反代配置（请勿把严格 `sub_limit` 加在此处）
+
 ```nginx
-limit_req zone=sub_limit burst=4 nodelay;
-limit_req_status 429;
-proxy_set_header Accept-Encoding "";
-sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"></script></head>';
-sub_filter_once on;
+# xui-monitor -> monitor.example.com
+server {
+    listen 80;
+    listen [::]:80;
+    server_name monitor.example.com;
+    server_tokens off;
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name monitor.example.com;
+    server_tokens off;
+
+    ssl_certificate     /path/to/ssl/server.crt;
+    ssl_certificate_key /path/to/ssl/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 10m;
+    ssl_prefer_server_ciphers off;
+
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    access_log /var/log/nginx/xui-monitor.access.log;
+    error_log  /var/log/nginx/xui-monitor.error.log;
+
+    location = /your_secret_monitor_path {
+        return 301 https://$host/your_secret_monitor_path/;
+    }
+
+    location ^~ /your_secret_monitor_path/ {
+        # 注意将 8090 改为 /etc/xui-monitor/monitor.env 中的 MONITOR_LISTEN 实际端口
+        proxy_pass http://127.0.0.1:8090;
+        proxy_http_version 1.1;
+        proxy_set_header Host               $host;
+        proxy_set_header X-Real-IP          $remote_addr;
+        proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto  $scheme;
+        proxy_set_header X-Forwarded-Scheme $scheme;
+        proxy_set_header X-Forwarded-Host   $host;
+        proxy_set_header Upgrade            $http_upgrade;
+        proxy_set_header Connection         $ws_conn_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+}
 ```
-执行 `nginx -t && nginx -s reload` 即生效；不用时注释掉即可无痕撤回。
+配置完成后执行 `nginx -t && nginx -s reload` 生效；如不需要在订阅页展示任何公告或挂件，注释掉订阅路径里的 `sub_filter` 三行并重载即可无痕撤回。
 
 ---
 

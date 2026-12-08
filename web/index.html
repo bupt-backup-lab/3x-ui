@@ -2460,7 +2460,8 @@
       } else {
         b.className = 'badge ok';
         b.textContent = `● 运行中 · ${(c.activePauses || []).length} 人日限暂停`;
-        if (hint) hint.textContent = '已开启：达到每日上限自动停用，次日 00:00 自动恢复（仅按真实流量判定）';
+        const quotaModeDesc = c.includeMultiplier !== false ? '按真实+倍率折算判定' : '仅按真实流量判定';
+        if (hint) hint.textContent = `已开启：达到每日上限自动停用，次日 00:00 自动恢复（${quotaModeDesc}）`;
       }
     }
 
@@ -2917,8 +2918,8 @@
                     <span class="mono" style="margin-left:6px"><b>${r.limitBytes > 0 ? fmtBytes(r.limitBytes) + ' / 天' : '0 (明确不限)'}</b></span>
                   </div>
                   <div style="display:flex;gap:6px">
-                    <button class="sm" data-edit-qrule="${r._kind}" data-qkey="${esc(r.scopeKey)}" data-qgb="${esc(toGBInput(r.limitBytes))}">编辑</button>
-                    <button class="sm" data-del-qrule="${r._kind}" data-qkey="${esc(r.scopeKey)}">${r._kind === 'client' ? '恢复继承' : '删除'}</button>
+                    <button class="sm" data-edit-qrule="${r._kind}" data-qkey="${esc(r.scopeKey)}" data-qgb="${esc(toGBInput(r.limitBytes))}" title="将该${r._kind === 'client' ? '客户端' : '分组'}的规则填入上方输入框进行修改">编辑</button>
+                    <button class="sm" data-del-qrule="${r._kind}" data-qkey="${esc(r.scopeKey)}" title="${r._kind === 'client' ? '删除这条单客户端独立覆盖（含 0 不限），恢复继承所在分组或全局默认的日限额规则' : '删除这条分组日限额规则，该分组客户端将退回继承全局默认规则'}">${r._kind === 'client' ? '恢复继承' : '删除'}</button>
                   </div>
                 </div>
               `).join('') : '<div class="muted" style="font-size:12px">暂无分组或客户端日限额规则</div>'}
@@ -3223,8 +3224,8 @@
                     <span class="muted" style="margin-left:6px;font-size:12px">${esc(formatThreshText(r))}</span>
                   </div>
                   <div style="display:flex;gap:6px">
-                    <button class="sm" data-edit-mrule="${r._kind}" data-mkey="${esc(r.scopeKey)}" data-mrate="${esc(r.multiplier)}" data-mcyc="${esc(toGBInput(r.minCycleBytes))}" data-mday="${esc(toGBInput(r.minDailyBytes))}">编辑</button>
-                    <button class="sm" data-del-mrule="${r._kind}" data-mkey="${esc(r.scopeKey)}">${r._kind === 'client' ? '恢复继承' : '删除'}</button>
+                    <button class="sm" data-edit-mrule="${r._kind}" data-mkey="${esc(r.scopeKey)}" data-mrate="${esc(r.multiplier)}" data-mcyc="${esc(toGBInput(r.minCycleBytes))}" data-mday="${esc(toGBInput(r.minDailyBytes))}" title="将该${r._kind === 'client' ? '客户端' : '分组'}的倍率与门槛填入上方输入框进行修改">编辑</button>
+                    <button class="sm" data-del-mrule="${r._kind}" data-mkey="${esc(r.scopeKey)}" title="${r._kind === 'client' ? '删除这条单客户端独立覆盖（含 1.0 豁免），恢复继承所在分组或全局默认的倍率规则' : '删除这条分组倍率规则，该分组客户端将退回继承全局默认倍率'}">${r._kind === 'client' ? '恢复继承' : '删除'}</button>
                   </div>
                 </div>
               `).join('') : '<div class="muted" style="font-size:12px">暂无分组或客户端倍率规则（目前全员均为 1.0x）</div>'}

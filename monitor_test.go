@@ -832,21 +832,81 @@ func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 		"title":     "VIP10 通知",
 		"content":   "每月20号重置100GB",
 		"enabled":   true,
+		"pinned":    false,
 	})
+	recMulti := postAuthed("/mon/api/notices/upsert", map[string]any{
+		"scopeType": "group",
+		"scopeKey":  "vip10",
+		"title":     "VIP10 置顶维护",
+		"content":   "新增日本/新加坡节点，请更新订阅",
+		"enabled":   true,
+		"pinned":    true,
+	})
+	var noticeResp struct {
+		Notices []SubNoticeRow `json:"notices"`
+	}
+	if err := json.Unmarshal(recMulti.Body.Bytes(), &noticeResp); err != nil {
+		t.Fatalf("decode notice upsert resp: %v", err)
+	}
+	if len(noticeResp.Notices) != 3 {
+		t.Fatalf("expected 3 separate notices without overwriting same group, got %d (%+v)", len(noticeResp.Notices), noticeResp.Notices)
+	}
 
-	// Public sub-info for alice (no auth needed) returns both global + vip10 notice and daily quota.
+	// Public sub-info for alice (no auth needed) returns global + 2 vip10 notices and daily quota,
+	// ordered with pinned first, and NEVER exposes group name or internal scope in JSON.
 	req := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-1", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("public sub-info alice code=%d body=%s", rec.Code, rec.Body.String())
 	}
+	rawAliceJSON := rec.Body.Bytes()
+	if bytes.Contains(rawAliceJSON, []byte(`"group"`)) || bytes.Contains(rawAliceJSON, []byte(`"scope"`)) || bytes.Contains(rawAliceJSON, []byte(`vip10`)) {
+		t.Fatalf("public sub-info must not leak internal group/scope: %s", string(rawAliceJSON))
+	}
 	var aliceInfo PublicSubInfoResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &aliceInfo); err != nil {
+	if err := json.Unmarshal(rawAliceJSON, &aliceInfo); err != nil {
 		t.Fatalf("decode alice sub-info: %v", err)
 	}
-	if !aliceInfo.Found || aliceInfo.TodayBytes != 500 || aliceInfo.DailyLimitBytes != 2000 || len(aliceInfo.Notices) != 2 {
+	if !aliceInfo.Found || aliceInfo.TodayBytes != 500 || aliceInfo.DailyLimitBytes != 2000 || len(aliceInfo.Notices) != 3 {
 		t.Fatalf("unexpected alice sub-info: %+v", aliceInfo)
+	}
+	if aliceInfo.Notices[0].Title != "VIP10 置顶维护" || !aliceInfo.Notices[0].Pinned {
+		t.Fatalf("expected pinned notice first, got %+v", aliceInfo.Notices)
+	}
+
+	// Edit one notice by id and delete the other vip10 notice by id.
+	var vip10IDs []int64
+	for _, n := range noticeResp.Notices {
+		if n.ScopeType == "group" && n.ScopeKey == "vip10" {
+			vip10IDs = append(vip10IDs, n.ID)
+		}
+	}
+	if len(vip10IDs) != 2 {
+		t.Fatalf("expected 2 vip10 ids, got %v", vip10IDs)
+	}
+	postAuthed("/mon/api/notices/upsert", map[string]any{
+		"id":        vip10IDs[1],
+		"scopeType": "group",
+		"scopeKey":  "vip10",
+		"title":     "VIP10 通知（已修改）",
+		"content":   "每月20号00:00重置",
+		"enabled":   true,
+		"pinned":    false,
+	})
+	postAuthed("/mon/api/notices/delete", map[string]any{
+		"id": vip10IDs[0],
+	})
+
+	reqAfter := httptest.NewRequest(http.MethodGet, "/mon/api/public/sub-info?subId=sub-alice-1", nil)
+	recAfter := httptest.NewRecorder()
+	handler.ServeHTTP(recAfter, reqAfter)
+	var aliceAfter PublicSubInfoResponse
+	if err := json.Unmarshal(recAfter.Body.Bytes(), &aliceAfter); err != nil {
+		t.Fatalf("decode alice after edit/delete: %v", err)
+	}
+	if len(aliceAfter.Notices) != 2 {
+		t.Fatalf("expected 2 notices after deleting one by id, got %+v", aliceAfter.Notices)
 	}
 
 	// Public sub-info for bob (in group "other") only gets the global notice, not vip10's.
@@ -857,7 +917,7 @@ func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &bobInfo); err != nil {
 		t.Fatalf("decode bob sub-info: %v", err)
 	}
-	if !bobInfo.Found || len(bobInfo.Notices) != 1 || bobInfo.Notices[0].Scope != "global" {
+	if !bobInfo.Found || len(bobInfo.Notices) != 1 || bobInfo.Notices[0].Title != "系统公告" {
 		t.Fatalf("unexpected bob sub-info: %+v", bobInfo)
 	}
 

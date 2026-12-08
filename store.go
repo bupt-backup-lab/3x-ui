@@ -387,19 +387,24 @@ func (s *Store) migrate() error {
 			paused_at INTEGER NOT NULL DEFAULT 0
 		);`,
 		`CREATE TABLE IF NOT EXISTS sub_notices (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			scope_type TEXT NOT NULL,
 			scope_key TEXT NOT NULL,
 			title TEXT NOT NULL DEFAULT '',
 			content TEXT NOT NULL DEFAULT '',
 			enabled INTEGER NOT NULL DEFAULT 1,
-			updated_at INTEGER NOT NULL DEFAULT 0,
-			PRIMARY KEY (scope_type, scope_key)
+			pinned INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
 		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+
+	if err := s.migrateSubNoticesV2(); err != nil {
+		return err
 	}
 
 	// Backward-compatible schema upgrade for existing monitor.db files.
@@ -418,6 +423,7 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_domain_stats_email_domain ON daily_domain_stats(email, domain);`,
 		`CREATE INDEX IF NOT EXISTS idx_domain_stats_domain ON daily_domain_stats(domain);`,
 		`CREATE INDEX IF NOT EXISTS idx_client_totals_sub_id ON client_totals(sub_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_sub_notices_scope ON sub_notices(scope_type, scope_key);`,
 	} {
 		if _, err := s.db.Exec(idx); err != nil {
 			return fmt.Errorf("create index: %w", err)

@@ -277,14 +277,24 @@
     }
 
     notices.forEach((n) => {
-      const scopeLabel = n.scope === 'group' ? (data.group ? `分组通知 · ${data.group}` : '分组通知')
-        : n.scope === 'client' ? '专属通知' : '系统公告';
       const title = n.title ? `📢 ${esc(n.title)}` : '📢 通知公告';
+      const pinTag = n.pinned ? '<span class="xms-tag">置顶</span>' : '';
+      let timeStr = '';
+      if (n.updatedAt) {
+        const dt = new Date(Number(n.updatedAt) * 1000);
+        if (!Number.isNaN(dt.getTime())) {
+          const pad = (v) => String(v).padStart(2, '0');
+          timeStr = `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+        }
+      }
+      const metaHtml = (pinTag || timeStr)
+        ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0">${pinTag}${timeStr ? `<span style="font-size:11px;font-weight:400;opacity:.68">${esc(timeStr)}</span>` : ''}</span>`
+        : '';
       parts.push(`
         <div class="xms-card">
           <div class="xms-title">
             <span>${title}</span>
-            <span class="xms-tag">${esc(scopeLabel)}</span>
+            ${metaHtml}
           </div>
           <div class="xms-content">${esc(n.content)}</div>
         </div>

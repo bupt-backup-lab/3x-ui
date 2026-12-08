@@ -41,24 +41,26 @@ type QuotaConfigResponse struct {
 }
 
 type SubNoticeRow struct {
+	ID        int64  `json:"id"`
 	ScopeType string `json:"scopeType"` // "global" | "group" | "client"
 	ScopeKey  string `json:"scopeKey"`
 	Title     string `json:"title"`
 	Content   string `json:"content"`
 	Enabled   bool   `json:"enabled"`
+	Pinned    bool   `json:"pinned"`
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
 type PublicNoticeItem struct {
-	Scope     string `json:"scope"`
+	ID        int64  `json:"id"`
 	Title     string `json:"title"`
 	Content   string `json:"content"`
+	Pinned    bool   `json:"pinned,omitempty"`
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
 type PublicSubInfoResponse struct {
 	Found              bool               `json:"found"`
-	Group              string             `json:"group,omitempty"`
 	TodayUp            int64              `json:"todayUp"`
 	TodayDown          int64              `json:"todayDown"`
 	TodayBytes         int64              `json:"todayBytes"`
@@ -299,8 +301,72 @@ func (s *Store) DeleteQuotaRule(scopeType, scopeKey string) error {
 	return err
 }
 
+func (s *Store) migrateSubNoticesV2() error {
+	rows, err := s.db.Query(`PRAGMA table_info(sub_notices)`)
+	if err != nil {
+		return err
+	}
+	hasID := false
+	hasPinned := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if scanErr := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); scanErr == nil {
+			if name == "id" {
+				hasID = true
+			}
+			if name == "pinned" {
+				hasPinned = true
+			}
+		}
+	}
+	_ = rows.Close()
+
+	if hasID {
+		if !hasPinned {
+			if _, err := s.db.Exec(`ALTER TABLE sub_notices ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;`); err != nil {
+				return fmt.Errorf("alter sub_notices add pinned: %w", err)
+			}
+		}
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	steps := []string{
+		`CREATE TABLE sub_notices_v2 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			scope_type TEXT NOT NULL,
+			scope_key TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			pinned INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);`,
+		`INSERT INTO sub_notices_v2 (scope_type, scope_key, title, content, enabled, pinned, updated_at)
+		 SELECT scope_type, scope_key, title, content, enabled, 0, updated_at FROM sub_notices;`,
+		`DROP TABLE sub_notices;`,
+		`ALTER TABLE sub_notices_v2 RENAME TO sub_notices;`,
+	}
+	for _, st := range steps {
+		if _, err := tx.Exec(st); err != nil {
+			return fmt.Errorf("migrate sub_notices v2: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ListSubNotices() ([]SubNoticeRow, error) {
-	rows, err := s.db.Query(`SELECT scope_type, scope_key, title, content, enabled, updated_at FROM sub_notices ORDER BY CASE scope_type WHEN 'global' THEN 0 WHEN 'group' THEN 1 ELSE 2 END, scope_key ASC`)
+	rows, err := s.db.Query(`SELECT id, scope_type, scope_key, title, content, enabled, pinned, updated_at
+		FROM sub_notices
+		ORDER BY pinned DESC, updated_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -309,17 +375,18 @@ func (s *Store) ListSubNotices() ([]SubNoticeRow, error) {
 	list := []SubNoticeRow{}
 	for rows.Next() {
 		var r SubNoticeRow
-		var en int
-		if err := rows.Scan(&r.ScopeType, &r.ScopeKey, &r.Title, &r.Content, &en, &r.UpdatedAt); err != nil {
+		var en, pin int
+		if err := rows.Scan(&r.ID, &r.ScopeType, &r.ScopeKey, &r.Title, &r.Content, &en, &pin, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		r.Enabled = en != 0
+		r.Pinned = pin != 0
 		list = append(list, r)
 	}
 	return list, rows.Err()
 }
 
-func (s *Store) UpsertSubNotice(scopeType, scopeKey, title, content string, enabled bool) error {
+func (s *Store) UpsertSubNotice(id int64, scopeType, scopeKey, title, content string, enabled, pinned bool) error {
 	scopeType = strings.TrimSpace(scopeType)
 	scopeKey = strings.TrimSpace(scopeKey)
 	switch scopeType {
@@ -336,15 +403,36 @@ func (s *Store) UpsertSubNotice(scopeType, scopeKey, title, content string, enab
 	if enabled {
 		en = 1
 	}
+	pin := 0
+	if pinned {
+		pin = 1
+	}
+	now := time.Now().Unix()
+	if id > 0 {
+		res, err := s.db.Exec(
+			`UPDATE sub_notices SET scope_type=?, scope_key=?, title=?, content=?, enabled=?, pinned=?, updated_at=? WHERE id=?`,
+			scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, pin, now, id,
+		)
+		if err != nil {
+			return err
+		}
+		if affected, _ := res.RowsAffected(); affected == 0 {
+			return fmt.Errorf("notice %d not found", id)
+		}
+		return nil
+	}
 	_, err := s.db.Exec(
-		`INSERT INTO sub_notices (scope_type, scope_key, title, content, enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(scope_type, scope_key) DO UPDATE SET title=excluded.title, content=excluded.content, enabled=excluded.enabled, updated_at=excluded.updated_at`,
-		scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, time.Now().Unix(),
+		`INSERT INTO sub_notices (scope_type, scope_key, title, content, enabled, pinned, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, pin, now,
 	)
 	return err
 }
 
-func (s *Store) DeleteSubNotice(scopeType, scopeKey string) error {
+func (s *Store) DeleteSubNotice(id int64, scopeType, scopeKey string) error {
+	if id > 0 {
+		_, err := s.db.Exec(`DELETE FROM sub_notices WHERE id = ?`, id)
+		return err
+	}
 	scopeType = strings.TrimSpace(scopeType)
 	scopeKey = strings.TrimSpace(scopeKey)
 	if scopeType == "global" {
@@ -419,9 +507,6 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 			resp.Enabled = true
 		}
 		if r.group != "" {
-			if resp.Group == "" {
-				resp.Group = r.group
-			}
 			groupSet[r.group] = true
 		}
 		emailSet[r.email] = true
@@ -450,23 +535,23 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 			if !n.Enabled || strings.TrimSpace(n.Content) == "" {
 				continue
 			}
+			matchedScope := false
 			switch n.ScopeType {
 			case "global":
-				resp.Notices = append(resp.Notices, PublicNoticeItem{
-					Scope: "global", Title: n.Title, Content: n.Content, UpdatedAt: n.UpdatedAt,
-				})
+				matchedScope = true
 			case "group":
-				if groupSet[n.ScopeKey] {
-					resp.Notices = append(resp.Notices, PublicNoticeItem{
-						Scope: "group", Title: n.Title, Content: n.Content, UpdatedAt: n.UpdatedAt,
-					})
-				}
+				matchedScope = groupSet[n.ScopeKey]
 			case "client":
-				if emailSet[n.ScopeKey] {
-					resp.Notices = append(resp.Notices, PublicNoticeItem{
-						Scope: "client", Title: n.Title, Content: n.Content, UpdatedAt: n.UpdatedAt,
-					})
-				}
+				matchedScope = emailSet[n.ScopeKey]
+			}
+			if matchedScope {
+				resp.Notices = append(resp.Notices, PublicNoticeItem{
+					ID:        n.ID,
+					Title:     n.Title,
+					Content:   n.Content,
+					Pinned:    n.Pinned,
+					UpdatedAt: n.UpdatedAt,
+				})
 			}
 		}
 	}

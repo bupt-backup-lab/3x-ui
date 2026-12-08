@@ -635,6 +635,7 @@
       policyPrefillClient: '',
       policyConfig: null,
       noticesList: [],
+      policyEditingNoticeId: 0,
     };
 
     let autoTimer = null;
@@ -2259,10 +2260,14 @@
 
         body.querySelectorAll('[data-del-qrule]').forEach(btn => {
           btn.onclick = async () => {
+            const scopeType = btn.dataset.delQrule;
+            const scopeKey = btn.dataset.qkey || '';
+            const targetName = scopeType === 'global' ? '全局默认日限额规则' : `${scopeType === 'group' ? '分组' : '客户端'}「${scopeKey}」的日限额规则`;
+            if (!window.confirm(`确定要删除 ${targetName} 吗？`)) return;
             const res = await apiFetch('./api/quota/rule/delete', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ scopeType: btn.dataset.delQrule, scopeKey: btn.dataset.qkey }),
+              body: JSON.stringify({ scopeType, scopeKey }),
             });
             await applyQuotaResp(res);
           };
@@ -2280,29 +2285,40 @@ sub_filter '</head>' '<script defer src="${basePath}/sub-widget.js" data-api="${
 sub_filter_once on;
 sub_filter_types text/html;`;
 
+      const editingNotice = notices.find(x => Number(x.id) === Number(state.policyEditingNoticeId)) || null;
+      if (!editingNotice) state.policyEditingNoticeId = 0;
+
       body.innerHTML = `
         <div class="policy-box">
-          <h4><span>1. 新增 / 更新订阅页通知</span></h4>
+          <h4><span>${editingNotice ? `1. 编辑订阅页通知 (#${editingNotice.id})` : '1. 新增订阅页通知（支持同目标发多条）'}</span></h4>
           <div class="policy-row" style="margin-bottom:8px">
             <select id="nScopeType">
               <option value="group">按分组发送（推荐）</option>
               <option value="global">全局所有用户</option>
               <option value="client">指定单个客户端</option>
             </select>
-            <input id="nScopeKey" list="nGroupDatalist" placeholder="填写分组名（如 10人组）" style="min-width:180px;flex:1">
+            <input id="nScopeKey" list="nGroupDatalist" placeholder="填写分组名（如 neo）" style="min-width:180px;flex:1">
             <datalist id="nGroupDatalist">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
             <datalist id="nClientDatalist">${clients.map(c => `<option value="${esc(c.email)}">`).join('')}</datalist>
           </div>
           <div class="policy-row" style="margin-bottom:8px">
-            <input id="nTitle" placeholder="通知标题（如：重要通知 / 节点更新）" style="flex:1;min-width:200px">
+            <input id="nTitle" placeholder="通知标题（如：重要通知 / 节点更新）" style="flex:1;min-width:180px">
+            <label style="display:flex;align-items:center;gap:5px;font-size:12.5px">
+              <input type="checkbox" id="nPinned" style="width:auto">
+              <span>置顶</span>
+            </label>
             <label style="display:flex;align-items:center;gap:5px;font-size:12.5px">
               <input type="checkbox" id="nEnabled" checked style="width:auto">
               <span>启用</span>
             </label>
           </div>
           <textarea id="nContent" rows="4" placeholder="填写通知正文（支持换行），例如：&#10;1. 本组每月 20 日 00:00 自动重置 100GB 流量；&#10;2. 为防单日异常消耗，每日上限 20GB，超额暂停后次日 00:00 自动恢复；&#10;3. 已新增日本/新加坡节点，请更新订阅。" style="width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;resize:vertical"></textarea>
-          <div style="display:flex;justify-content:flex-end;margin-top:8px">
-            <button class="sm primary" id="nSaveBtn">保存通知</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
+            <span class="muted" style="font-size:12px">提示：分组名仅后台可见，用户订阅页只显示标题、置顶标记与正文，支持对同一分组发送多条通知。</span>
+            <div style="display:flex;gap:8px">
+              ${editingNotice ? '<button class="sm" id="nCancelEditBtn">取消编辑</button>' : ''}
+              <button class="sm primary" id="nSaveBtn">${editingNotice ? '保存修改' : '新增通知'}</button>
+            </div>
           </div>
         </div>
 
@@ -2316,14 +2332,16 @@ sub_filter_types text/html;`;
                   <div style="flex:1;min-width:220px">
                     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
                       <span class="badge ${n.scopeType === 'group' ? 'accent' : 'muted'}">${esc(scopeBadge)}</span>
+                      ${n.pinned ? '<span class="badge warn">置顶</span>' : ''}
                       <span class="badge ${n.enabled ? 'ok' : 'err'}">${n.enabled ? '已启用' : '已停用'}</span>
                       <strong>${esc(n.title || '无标题')}</strong>
                     </div>
                     <div style="font-size:12.5px;white-space:pre-wrap;color:var(--text-2)">${esc(n.content)}</div>
                   </div>
-                  <div style="display:flex;gap:6px">
-                    <button class="sm" data-edit-notice="${esc(n.scopeType)}:${esc(n.scopeKey)}">编辑</button>
-                    <button class="sm" data-del-notice="${esc(n.scopeType)}" data-nkey="${esc(n.scopeKey)}">删除</button>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button class="sm" data-toggle-notice="${n.id}">${n.enabled ? '停用' : '启用'}</button>
+                    <button class="sm" data-edit-notice="${n.id}">编辑</button>
+                    <button class="sm" data-del-notice="${n.id}">删除</button>
                   </div>
                 </div>
               `;
@@ -2336,7 +2354,7 @@ sub_filter_types text/html;`;
             <span>3. Nginx 接入片段（不改 3x-ui 源码，随时可加/可撤）</span>
             <button class="sm" id="copyNginxSubBtn">📋 复制配置</button>
           </h4>
-          <div class="client-sub">在反代 3x-ui 订阅路径的 Nginx <code>location</code> 中加入以下 3 行后重载 Nginx，即可在订阅页面展示分组通知、今日用量进度与日限暂停提示：</div>
+          <div class="client-sub">在反代 3x-ui 订阅路径的 Nginx <code>location</code> 中加入以下 3 行后重载 Nginx，即可在订阅页面展示通知公告、今日用量进度与日限暂停提示：</div>
           <pre class="code-pre">${esc(nginxSnippet)}</pre>
         </div>
       `;
@@ -2351,7 +2369,7 @@ sub_filter_types text/html;`;
         } else if (st === 'group') {
           inp.disabled = false;
           inp.setAttribute('list', 'nGroupDatalist');
-          inp.placeholder = '填写或选择分组名（如 10人组）';
+          inp.placeholder = '填写或选择分组名（如 neo）';
         } else {
           inp.disabled = false;
           inp.setAttribute('list', 'nClientDatalist');
@@ -2359,51 +2377,93 @@ sub_filter_types text/html;`;
         }
       };
       $('nScopeType').onchange = syncScopeInput;
-      syncScopeInput();
+      if (editingNotice) {
+        $('nScopeType').value = editingNotice.scopeType;
+        syncScopeInput();
+        $('nScopeKey').value = editingNotice.scopeKey || '';
+        $('nTitle').value = editingNotice.title || '';
+        $('nContent').value = editingNotice.content || '';
+        $('nPinned').checked = Boolean(editingNotice.pinned);
+        $('nEnabled').checked = Boolean(editingNotice.enabled);
+      } else {
+        syncScopeInput();
+      }
+
+      if ($('nCancelEditBtn')) {
+        $('nCancelEditBtn').onclick = () => {
+          state.policyEditingNoticeId = 0;
+          renderPolicyTab();
+        };
+      }
 
       $('nSaveBtn').onclick = async () => {
+        const id = Number(state.policyEditingNoticeId || 0);
         const scopeType = $('nScopeType').value;
         const scopeKey = $('nScopeKey').value.trim();
         const title = $('nTitle').value.trim();
         const content = $('nContent').value.trim();
+        const pinned = $('nPinned').checked;
         const enabled = $('nEnabled').checked;
         if (scopeType !== 'global' && !scopeKey) return showToast('请填写分组名或客户端邮箱');
         if (!content) return showToast('请填写通知正文');
         const res = await apiFetch('./api/notices/upsert', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ scopeType, scopeKey, title, content, enabled }),
+          body: JSON.stringify({ id, scopeType, scopeKey, title, content, enabled, pinned }),
         });
         state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
-        showToast('订阅通知已保存');
+        state.policyEditingNoticeId = 0;
+        showToast(id > 0 ? '通知修改已保存' : '新通知已添加');
         renderPolicyTab();
       };
 
+      body.querySelectorAll('[data-toggle-notice]').forEach(btn => {
+        btn.onclick = async () => {
+          const nid = Number(btn.dataset.toggleNotice || 0);
+          const item = notices.find(x => Number(x.id) === nid);
+          if (!item) return;
+          const res = await apiFetch('./api/notices/upsert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: item.id,
+              scopeType: item.scopeType,
+              scopeKey: item.scopeKey || '',
+              title: item.title || '',
+              content: item.content || '',
+              enabled: !item.enabled,
+              pinned: Boolean(item.pinned),
+            }),
+          });
+          state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
+          showToast(item.enabled ? '通知已停用' : '通知已启用');
+          renderPolicyTab();
+        };
+      });
+
       body.querySelectorAll('[data-edit-notice]').forEach(btn => {
         btn.onclick = () => {
-          const raw = btn.dataset.editNotice;
-          const idx = raw.indexOf(':');
-          const st = raw.slice(0, idx);
-          const sk = raw.slice(idx + 1);
-          const item = notices.find(x => x.scopeType === st && x.scopeKey === sk);
-          if (!item) return;
-          $('nScopeType').value = item.scopeType;
-          syncScopeInput();
-          $('nScopeKey').value = item.scopeKey || '';
-          $('nTitle').value = item.title || '';
-          $('nContent').value = item.content || '';
-          $('nEnabled').checked = Boolean(item.enabled);
+          const nid = Number(btn.dataset.editNotice || 0);
+          state.policyEditingNoticeId = nid;
+          renderPolicyTab();
         };
       });
 
       body.querySelectorAll('[data-del-notice]').forEach(btn => {
         btn.onclick = async () => {
+          const nid = Number(btn.dataset.delNotice || 0);
+          const item = notices.find(x => Number(x.id) === nid);
+          const label = item ? `${item.scopeType === 'global' ? '全局' : item.scopeKey} · ${item.title || '无标题'}` : `#${nid}`;
+          if (!window.confirm(`确定要删除通知「${label}」吗？删除后无法恢复。`)) return;
           const res = await apiFetch('./api/notices/delete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ scopeType: btn.dataset.delNotice, scopeKey: btn.dataset.nkey || '' }),
+            body: JSON.stringify({ id: nid }),
           });
           state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
+          if (Number(state.policyEditingNoticeId) === nid) {
+            state.policyEditingNoticeId = 0;
+          }
           showToast('通知已删除');
           renderPolicyTab();
         };

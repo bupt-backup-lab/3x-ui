@@ -587,11 +587,13 @@ func (s *Server) handleNoticeUpsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		ID        int64  `json:"id"`
 		ScopeType string `json:"scopeType"`
 		ScopeKey  string `json:"scopeKey"`
 		Title     string `json:"title"`
 		Content   string `json:"content"`
 		Enabled   *bool  `json:"enabled"`
+		Pinned    *bool  `json:"pinned"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
@@ -601,7 +603,11 @@ func (s *Server) handleNoticeUpsert(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		en = *req.Enabled
 	}
-	if err := s.store.UpsertSubNotice(req.ScopeType, req.ScopeKey, req.Title, req.Content, en); err != nil {
+	pinned := false
+	if req.Pinned != nil {
+		pinned = *req.Pinned
+	}
+	if err := s.store.UpsertSubNotice(req.ID, req.ScopeType, req.ScopeKey, req.Title, req.Content, en, pinned); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -619,6 +625,7 @@ func (s *Server) handleNoticeDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		ID        int64  `json:"id"`
 		ScopeType string `json:"scopeType"`
 		ScopeKey  string `json:"scopeKey"`
 	}
@@ -626,7 +633,7 @@ func (s *Server) handleNoticeDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	if err := s.store.DeleteSubNotice(req.ScopeType, req.ScopeKey); err != nil {
+	if err := s.store.DeleteSubNotice(req.ID, req.ScopeType, req.ScopeKey); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

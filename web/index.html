@@ -780,6 +780,7 @@
       policyConfig: null,
       noticesList: [],
       policyEditingNoticeId: 0,
+      policyCopyingNoticeId: 0,
       policyPreviewTarget: '',
       policyPreviewDark: false,
     };
@@ -2812,6 +2813,9 @@ sub_filter_once on;`;
 
       const editingNotice = notices.find(x => Number(x.id) === Number(state.policyEditingNoticeId)) || null;
       if (!editingNotice) state.policyEditingNoticeId = 0;
+      const copyingNotice = !editingNotice ? (notices.find(x => Number(x.id) === Number(state.policyCopyingNoticeId)) || null) : null;
+      if (!copyingNotice) state.policyCopyingNoticeId = 0;
+      const activeNoticeDraft = editingNotice || copyingNotice;
 
       // Split notices into 3 separated color-coded zones (Global + Group + Client) preserving backend sortOrder.
       const globalNotices = notices.filter(n => n.scopeType === 'global');
@@ -2848,6 +2852,7 @@ sub_filter_once on;`;
               <button class="sm" data-move-notice="${n.id}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移一位">↑</button>
               <button class="sm" data-move-notice="${n.id}" data-dir="1" ${idx === totalInList - 1 ? 'disabled' : ''} title="下移一位">↓</button>
               <button class="sm" data-toggle-notice="${n.id}">${n.enabled ? '停用' : '启用'}</button>
+              <button class="sm" data-copy-notice="${n.id}" title="复制此通知内容，批量发布到其他分组或客户端">复制</button>
               <button class="sm" data-edit-notice="${n.id}">编辑</button>
               <button class="sm" data-del-notice="${n.id}">删除</button>
             </div>
@@ -2905,14 +2910,21 @@ sub_filter_once on;`;
         state.policyPreviewTarget = previewGroupKeys.length ? `group:${previewGroupKeys[0]}` : 'global:';
       }
 
+      const editorHeading = editingNotice
+        ? `1. 编辑订阅页通知 (#${editingNotice.id})`
+        : (copyingNotice
+          ? `1. 复制发布通知（基于 #${copyingNotice.id} · 请选择目标对象）`
+          : '1. 新增订阅页通知（同对象支持多条）');
+      const scopeModeHint = editingNotice ? '单选' : '支持多选';
+
       body.innerHTML = `
         <div class="policy-box" id="noticeEditorBox">
-          <h4><span>${editingNotice ? `1. 编辑订阅页通知 (#${editingNotice.id})` : '1. 新增订阅页通知（同对象支持多条）'}</span></h4>
+          <h4><span>${editorHeading}</span></h4>
           <div class="policy-row" style="margin-bottom:8px;align-items:stretch">
             <select id="nScopeType">
-              <option value="group">👥 按分组发送（支持多选）</option>
+              <option value="group">👥 按分组发送（${scopeModeHint}）</option>
               <option value="global">🌐 全局所有用户</option>
-              <option value="client">👤 指定客户端（支持多选）</option>
+              <option value="client">👤 指定客户端（${scopeModeHint}）</option>
             </select>
             <div id="nTargetSelectMount" style="flex:1;min-width:210px"></div>
           </div>
@@ -2941,8 +2953,8 @@ sub_filter_once on;`;
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
             <span class="muted" style="font-size:12px">编辑/停用/再启用均保留原排序；用户订阅页完全不显示内部分组名。</span>
             <div style="display:flex;gap:8px">
-              ${editingNotice ? '<button class="sm" id="nCancelEditBtn">取消编辑</button>' : ''}
-              <button class="sm primary" id="nSaveBtn">${editingNotice ? '保存修改' : '新增通知'}</button>
+              ${editingNotice ? '<button class="sm" id="nCancelEditBtn">取消编辑</button>' : (copyingNotice ? '<button class="sm" id="nCancelEditBtn">取消复制</button>' : '')}
+              <button class="sm primary" id="nSaveBtn">${editingNotice ? '保存修改' : (copyingNotice ? '复制发布' : '新增通知')}</button>
             </div>
           </div>
         </div>
@@ -3033,7 +3045,7 @@ sub_filter_once on;`;
         single: Boolean(editingNotice),
         placeholder: '点击下拉多选分组（点 × 取消选中）...',
       });
-      let lastScopeType = editingNotice ? editingNotice.scopeType : $('nScopeType').value;
+      let lastScopeType = activeNoticeDraft ? activeNoticeDraft.scopeType : $('nScopeType').value;
       const syncScopeInput = (resetSelection = false) => {
         const st = $('nScopeType').value;
         if (resetSelection && st !== lastScopeType) {
@@ -3058,6 +3070,13 @@ sub_filter_once on;`;
         $('nTitle').value = editingNotice.title || '';
         $('nContent').value = editingNotice.content || '';
         $('nEnabled').checked = Boolean(editingNotice.enabled);
+      } else if (copyingNotice) {
+        $('nScopeType').value = copyingNotice.scopeType;
+        syncScopeInput(false);
+        noticePicker.setValues([]);
+        $('nTitle').value = copyingNotice.title || '';
+        $('nContent').value = copyingNotice.content || '';
+        $('nEnabled').checked = Boolean(copyingNotice.enabled);
       } else {
         syncScopeInput(false);
       }
@@ -3065,6 +3084,7 @@ sub_filter_once on;`;
       if ($('nCancelEditBtn')) {
         $('nCancelEditBtn').onclick = () => {
           state.policyEditingNoticeId = 0;
+          state.policyCopyingNoticeId = 0;
           renderPolicyTab();
         };
       }
@@ -3154,6 +3174,7 @@ sub_filter_once on;`;
 
       $('nSaveBtn').onclick = async () => {
         const id = Number(state.policyEditingNoticeId || 0);
+        const wasCopying = id === 0 && Boolean(copyingNotice);
         const scopeType = $('nScopeType').value;
         const keys = noticePicker.getValues();
         const title = $('nTitle').value.trim();
@@ -3177,8 +3198,14 @@ sub_filter_once on;`;
         });
         state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
         state.policyEditingNoticeId = 0;
+        state.policyCopyingNoticeId = 0;
         const cnt = Number(res?.createdCount || keys.length || 1);
-        showToast(id > 0 ? '通知修改已保存（排序保持不变）' : (cnt > 1 ? `已批量向 ${cnt} 个目标添加通知` : '新通知已添加'));
+        const msg = id > 0
+          ? '通知修改已保存（排序保持不变）'
+          : (wasCopying
+            ? (cnt > 1 ? `已复制并向 ${cnt} 个目标发布新通知` : '已复制并发布新通知')
+            : (cnt > 1 ? `已批量向 ${cnt} 个目标添加通知` : '新通知已添加'));
+        showToast(msg);
         renderPolicyTab();
       };
 
@@ -3288,9 +3315,27 @@ sub_filter_once on;`;
         };
       });
 
+      body.querySelectorAll('[data-copy-notice]').forEach(btn => {
+        btn.onclick = () => {
+          const nid = Number(btn.dataset.copyNotice || 0);
+          state.policyEditingNoticeId = 0;
+          state.policyCopyingNoticeId = nid;
+          renderPolicyTab();
+          const ed = $('noticeEditorBox');
+          if (ed) ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          const targetInput = $('nTargetSelectMount')?.querySelector('.ms-input');
+          if (targetInput && !targetInput.disabled) {
+            targetInput.focus({ preventScroll: true });
+          } else if ($('nTitle')) {
+            $('nTitle').focus({ preventScroll: true });
+          }
+        };
+      });
+
       body.querySelectorAll('[data-edit-notice]').forEach(btn => {
         btn.onclick = () => {
           const nid = Number(btn.dataset.editNotice || 0);
+          state.policyCopyingNoticeId = 0;
           state.policyEditingNoticeId = nid;
           renderPolicyTab();
           const ed = $('noticeEditorBox');
@@ -3313,6 +3358,9 @@ sub_filter_once on;`;
           state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
           if (Number(state.policyEditingNoticeId) === nid) {
             state.policyEditingNoticeId = 0;
+          }
+          if (Number(state.policyCopyingNoticeId) === nid) {
+            state.policyCopyingNoticeId = 0;
           }
           showToast('通知已删除');
           renderPolicyTab();

@@ -511,6 +511,41 @@
     .ms-opt:hover { background: var(--card-2); }
     .ms-opt.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
     .ms-opt-sub { font-size: 11.5px; color: var(--muted); font-weight: 400; }
+
+    /* Notice Markdown rendering & toolbar */
+    .md-toolbar {
+      display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
+      margin-bottom: 6px; padding: 6px 8px; border-radius: 8px;
+      background: var(--card); border: 1px solid var(--border);
+    }
+    .md-btn {
+      padding: 3px 8px; font-size: 12px; border-radius: 6px;
+      background: var(--card-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .md-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .md-draft-preview {
+      margin-top: 8px; padding: 9px 11px; border-radius: 8px;
+      border: 1px dashed var(--border); background: var(--card); font-size: 12.5px;
+    }
+    .xms-content { word-break: break-word; }
+    .xms-p { white-space: pre-wrap; margin: 2px 0; }
+    .xms-gap { height: 6px; }
+    .xms-h { font-weight: 700; margin: 5px 0 3px; color: inherit; }
+    .xms-h1 { font-size: 15px; }
+    .xms-h2 { font-size: 14px; }
+    .xms-h3 { font-size: 13.5px; }
+    .xms-list { margin: 4px 0; padding-left: 20px; }
+    .xms-list li { margin: 2px 0; white-space: pre-wrap; }
+    .xms-quote {
+      margin: 5px 0; padding: 4px 9px; border-left: 3px solid var(--accent);
+      background: rgba(148,163,184,0.12); border-radius: 0 6px 6px 0; white-space: pre-wrap;
+    }
+    .xms-hr { border: none; border-top: 1px dashed var(--border); margin: 7px 0; }
+    .xms-code {
+      font-family: var(--mono); font-size: 0.92em; padding: 1px 5px;
+      border-radius: 4px; background: rgba(148,163,184,0.2);
+    }
+    .xms-link { color: var(--accent); text-decoration: underline; word-break: break-all; }
     .code-pre {
       font-family: var(--mono); font-size: 11.5px; background: var(--bg); color: var(--text-2);
       border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto;
@@ -2206,6 +2241,74 @@
       });
     }
 
+    function renderSafeMarkdown(raw) {
+      const text = String(raw ?? '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
+      if (!text.trim()) return '';
+      function renderInline(line) {
+        let s = esc(line);
+        const tokens = [];
+        const putToken = (html) => {
+          const idx = tokens.length;
+          tokens.push(html);
+          return `\u0000T${idx}\u0000`;
+        };
+        s = s.replace(/\\([\\*~`\[\]()>#+-])/g, (_, ch) => putToken(ch));
+        s = s.replace(/`([^`\n]+)`/g, (_, code) => putToken(`<code class="xms-code">${code}</code>`));
+        s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s<>"'`)]+)\)/gi, (_, label, url) => {
+          return putToken(`<a class="xms-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+        });
+        s = s.replace(/(https?:\/\/[^\s<>"'`]+)/gi, (full) => {
+          let url = full;
+          let trail = '';
+          while (url.length > 8 && /[.,;:!?)\]，。；！？、】）》」]$/.test(url)) {
+            trail = url.slice(-1) + trail;
+            url = url.slice(0, -1);
+          }
+          return putToken(`<a class="xms-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) + trail;
+        });
+        s = s.replace(/\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*/g, '<strong>$1</strong>');
+        s = s.replace(/~~([^\n~](?:[^\n]*?[^\n~])?)~~/g, '<del>$1</del>');
+        s = s.replace(/\*([^\s*](?:[^\n*]*[^\s*])?)\*/g, '<em>$1</em>');
+        return s.replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)] || '');
+      }
+      const lines = text.split('\n');
+      const out = [];
+      let listType = '';
+      let olStart = 1;
+      let listItems = [];
+      let quoteLines = [];
+      const flushList = () => {
+        if (!listItems.length) return;
+        const startAttr = listType === 'ol' && olStart !== 1 ? ` start="${olStart}"` : '';
+        out.push(`<${listType} class="xms-list"${startAttr}>${listItems.map(it => `<li>${renderInline(it)}</li>`).join('')}</${listType}>`);
+        listType = '';
+        olStart = 1;
+        listItems = [];
+      };
+      const flushQuote = () => {
+        if (!quoteLines.length) return;
+        out.push(`<blockquote class="xms-quote">${quoteLines.map(renderInline).join('<br>')}</blockquote>`);
+        quoteLines = [];
+      };
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) { flushList(); flushQuote(); out.push('<div class="xms-gap"></div>'); continue; }
+        if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) { flushList(); flushQuote(); out.push('<hr class="xms-hr">'); continue; }
+        const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+        if (hMatch) { flushList(); flushQuote(); out.push(`<div class="xms-h xms-h${hMatch[1].length}">${renderInline(hMatch[2])}</div>`); continue; }
+        const qMatch = line.match(/^\s*>\s?(.*)$/);
+        if (qMatch) { flushList(); quoteLines.push(qMatch[1]); continue; }
+        const ulMatch = line.match(/^\s*[-*]\s+(.+)$/);
+        if (ulMatch) { flushQuote(); if (listType && listType !== 'ul') flushList(); listType = 'ul'; listItems.push(ulMatch[1]); continue; }
+        const olMatch = line.match(/^\s*(\d+)\.\s+(.+)$/);
+        if (olMatch) { flushQuote(); if (listType && listType !== 'ol') flushList(); if (listType !== 'ol') olStart = Number(olMatch[1]) || 1; listType = 'ol'; listItems.push(olMatch[2]); continue; }
+        flushList(); flushQuote();
+        out.push(`<div class="xms-p">${renderInline(line)}</div>`);
+      }
+      flushList(); flushQuote();
+      return out.join('');
+    }
+
     function createTagSelect(mountEl, cfg = {}) {
       let options = Array.isArray(cfg.options) ? cfg.options : [];
       let selected = Array.from(new Set((cfg.selected || []).map(v => String(v || '').trim()).filter(Boolean)));
@@ -2738,7 +2841,7 @@ sub_filter_once on;`;
                   <span class="badge ${n.enabled ? 'ok' : 'err'}">${n.enabled ? '已启用' : '已停用'}</span>
                   <strong>${esc(n.title || '无标题')}</strong>
                 </div>
-                <div style="font-size:12.5px;white-space:pre-wrap;color:var(--text-2);word-break:break-word">${esc(n.content)}</div>
+                <div class="xms-content" style="font-size:12.5px;color:var(--text-2)">${renderSafeMarkdown(n.content)}</div>
               </div>
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
@@ -2820,7 +2923,21 @@ sub_filter_once on;`;
               <span>启用</span>
             </label>
           </div>
-          <textarea id="nContent" rows="4" placeholder="填写通知正文（支持换行），例如：&#10;1. 本组每月 20 日 00:00 自动重置 100GB 流量；&#10;2. 为防单日异常消耗，每日上限 20GB，超额暂停后次日 00:00 自动恢复；&#10;3. 已新增日本/新加坡节点，请更新订阅。" style="width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;resize:vertical"></textarea>
+          <div class="md-toolbar" id="mdToolbar" title="选中文字或直接点击按钮即可插入安全 Markdown 格式">
+            <button type="button" class="md-btn" data-md-wrap="**,**,重点加粗" title="加粗 **文字**"><b>B</b> 加粗</button>
+            <button type="button" class="md-btn" data-md-wrap="*,*,斜体提示" title="斜体 *文字*"><i>I</i> 斜体</button>
+            <button type="button" class="md-btn" data-md-wrap="~~,~~,旧内容" title="删除线 ~~文字~~"><s>S</s> 删除线</button>
+            <button type="button" class="md-btn" data-md-wrap="\`,\`,代码或命令" title="行内代码 \`代码\`">&lt;/&gt; 代码</button>
+            <button type="button" class="md-btn" data-md-line="## ,小标题" title="二级标题 ## 标题">H 标题</button>
+            <button type="button" class="md-btn" data-md-line="- ,列表项内容" title="无序列表 - 项目">• 列表</button>
+            <button type="button" class="md-btn" data-md-line="1. ,步骤说明" title="有序列表 1. 项目">1. 序号</button>
+            <button type="button" class="md-btn" data-md-line="> ,重要提示内容" title="引用块 > 提示">❝ 引用</button>
+            <button type="button" class="md-btn" data-md-link="1" title="插入超链接 [文字](https://...)">🔗 链接</button>
+            <button type="button" class="md-btn" data-md-hr="1" title="插入水平分割线 ---">— 分割线</button>
+            <span class="muted" style="font-size:11.5px;margin-left:auto">支持 Markdown 与单回车换行（已自动防 XSS）</span>
+          </div>
+          <textarea id="nContent" rows="5" placeholder="填写通知正文（支持上方快捷格式按钮与换行），例如：&#10;## 流量与订阅说明&#10;- 每月 **20 日 00:00** 自动重置 \`100GB\` 流量；&#10;- 为防单日异常消耗，每日上限 **20GB**，超额暂停后次日 00:00 自动恢复；&#10;> 点击查看使用教程：[官网说明](https://example.com)" style="width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;resize:vertical"></textarea>
+          <div id="nDraftPreview" class="md-draft-preview" style="display:none"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
             <span class="muted" style="font-size:12px">编辑/停用/再启用均保留原排序；用户订阅页完全不显示内部分组名。</span>
             <div style="display:flex;gap:8px">
@@ -2892,7 +3009,7 @@ sub_filter_once on;`;
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;margin-bottom:4px">
                   <span>📢 ${esc(n.title || '通知公告')}</span>
                 </div>
-                <div style="white-space:pre-wrap;word-break:break-word">${esc(n.content)}</div>
+                <div class="xms-content">${renderSafeMarkdown(n.content)}</div>
               </div>
             `).join('') : '<div class="muted" style="font-size:12px">当前视角下暂无已启用的可见通知</div>'}
           </div>
@@ -2951,6 +3068,89 @@ sub_filter_once on;`;
           renderPolicyTab();
         };
       }
+
+      const updateDraftPreview = () => {
+        const box = $('nDraftPreview');
+        const val = $('nContent')?.value || '';
+        if (!box) return;
+        if (!val.trim()) {
+          box.style.display = 'none';
+          box.innerHTML = '';
+          return;
+        }
+        box.style.display = 'block';
+        box.innerHTML = `<div class="muted" style="font-size:11px;margin-bottom:4px">👁 当前输入效果即时预览：</div><div class="xms-content">${renderSafeMarkdown(val)}</div>`;
+      };
+      if ($('nContent')) {
+        $('nContent').oninput = updateDraftPreview;
+        updateDraftPreview();
+      }
+
+      const insertIntoTextarea = (ta, fn) => {
+        const start = ta.selectionStart ?? ta.value.length;
+        const end = ta.selectionEnd ?? ta.value.length;
+        const sel = ta.value.slice(start, end);
+        const res = fn(sel, ta.value, start, end);
+        ta.value = ta.value.slice(0, res.replaceStart ?? start) + res.text + ta.value.slice(res.replaceEnd ?? end);
+        ta.focus();
+        const base = res.replaceStart ?? start;
+        ta.setSelectionRange(base + res.selStart, base + res.selEnd);
+        updateDraftPreview();
+      };
+
+      body.querySelectorAll('[data-md-wrap]').forEach(btn => {
+        btn.onclick = () => {
+          const [pre, suf, ph] = btn.dataset.mdWrap.split(',');
+          insertIntoTextarea($('nContent'), (sel) => {
+            const inner = sel || ph;
+            return {
+              text: `${pre}${inner}${suf}`,
+              selStart: pre.length,
+              selEnd: pre.length + inner.length,
+            };
+          });
+        };
+      });
+      body.querySelectorAll('[data-md-line]').forEach(btn => {
+        btn.onclick = () => {
+          const [prefix, ph] = btn.dataset.mdLine.split(',');
+          insertIntoTextarea($('nContent'), (sel, full, start, end) => {
+            if (sel && sel.includes('\n')) {
+              const updated = sel.split('\n').map(l => l.trim() ? `${prefix}${l}` : l).join('\n');
+              return { text: updated, selStart: 0, selEnd: updated.length };
+            }
+            const lineStart = full.lastIndexOf('\n', start - 1) + 1;
+            const needNewline = start > lineStart && !sel;
+            const inner = sel || ph;
+            const out = (needNewline ? '\n' : '') + prefix + inner;
+            const offset = (needNewline ? 1 : 0) + prefix.length;
+            return { text: out, selStart: offset, selEnd: offset + inner.length };
+          });
+        };
+      });
+      body.querySelectorAll('[data-md-link]').forEach(btn => {
+        btn.onclick = () => {
+          insertIntoTextarea($('nContent'), (sel) => {
+            const label = sel || '点此查看';
+            const url = 'https://example.com';
+            const out = `[${label}](${url})`;
+            return {
+              text: out,
+              selStart: label.length + 3,
+              selEnd: label.length + 3 + url.length,
+            };
+          });
+        };
+      });
+      body.querySelectorAll('[data-md-hr]').forEach(btn => {
+        btn.onclick = () => {
+          insertIntoTextarea($('nContent'), (_sel, full, start) => {
+            const before = start > 0 && full[start - 1] !== '\n' ? '\n' : '';
+            const out = `${before}---\n`;
+            return { text: out, selStart: out.length, selEnd: out.length };
+          });
+        };
+      });
 
       $('nSaveBtn').onclick = async () => {
         const id = Number(state.policyEditingNoticeId || 0);

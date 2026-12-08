@@ -202,10 +202,36 @@
         border-color: rgba(248, 113, 113, 0.35);
       }
       .xms-content {
-        white-space: pre-wrap;
         word-break: break-word;
         color: inherit;
       }
+      .xms-p { white-space: pre-wrap; margin: 2px 0; }
+      .xms-gap { height: 7px; }
+      .xms-h { font-weight: 700; margin: 5px 0 3px; color: inherit; }
+      .xms-h1 { font-size: 15px; }
+      .xms-h2 { font-size: 14px; }
+      .xms-h3 { font-size: 13.5px; }
+      .xms-list { margin: 4px 0; padding-left: 20px; }
+      .xms-list li { margin: 2px 0; white-space: pre-wrap; }
+      .xms-quote {
+        margin: 5px 0;
+        padding: 5px 10px;
+        border-left: 3px solid rgba(2, 132, 199, 0.6);
+        background: rgba(148, 163, 184, 0.14);
+        border-radius: 0 6px 6px 0;
+        white-space: pre-wrap;
+      }
+      .xms-hr { border: none; border-top: 1px dashed rgba(148, 163, 184, 0.45); margin: 8px 0; }
+      .xms-code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.92em;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(148, 163, 184, 0.22);
+      }
+      .xms-link { color: #0284c7; text-decoration: underline; word-break: break-all; }
+      #xui-mon-sub-box.dark .xms-link { color: #38bdf8; }
+      #xui-mon-sub-box.dark .xms-quote { border-left-color: rgba(56, 189, 248, 0.7); background: rgba(148, 163, 184, 0.12); }
       .xms-bar {
         width: 100%;
         height: 7px;
@@ -229,6 +255,115 @@
       }
     `;
     document.head.appendChild(style);
+  }
+
+  function renderSafeMarkdown(raw) {
+    const text = String(raw ?? '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
+    if (!text.trim()) return '';
+
+    function renderInline(line) {
+      let s = esc(line);
+      const tokens = [];
+      const putToken = (html) => {
+        const idx = tokens.length;
+        tokens.push(html);
+        return `\u0000T${idx}\u0000`;
+      };
+
+      s = s.replace(/\\([\\*~`\[\]()>#+-])/g, (_, ch) => putToken(ch));
+      s = s.replace(/`([^`\n]+)`/g, (_, code) => putToken(`<code class="xms-code">${code}</code>`));
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s<>"'`)]+)\)/gi, (_, label, url) => {
+        return putToken(`<a class="xms-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+      });
+      s = s.replace(/(https?:\/\/[^\s<>"'`]+)/gi, (full) => {
+        let url = full;
+        let trail = '';
+        while (url.length > 8 && /[.,;:!?)\]，。；！？、】）》」]$/.test(url)) {
+          trail = url.slice(-1) + trail;
+          url = url.slice(0, -1);
+        }
+        return putToken(`<a class="xms-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`) + trail;
+      });
+
+      s = s.replace(/\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/~~([^\n~](?:[^\n]*?[^\n~])?)~~/g, '<del>$1</del>');
+      s = s.replace(/\*([^\s*](?:[^\n*]*[^\s*])?)\*/g, '<em>$1</em>');
+
+      return s.replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)] || '');
+    }
+
+    const lines = text.split('\n');
+    const out = [];
+    let listType = '';
+    let olStart = 1;
+    let listItems = [];
+    let quoteLines = [];
+
+    const flushList = () => {
+      if (!listItems.length) return;
+      const startAttr = listType === 'ol' && olStart !== 1 ? ` start="${olStart}"` : '';
+      out.push(`<${listType} class="xms-list"${startAttr}>${listItems.map((it) => `<li>${renderInline(it)}</li>`).join('')}</${listType}>`);
+      listType = '';
+      olStart = 1;
+      listItems = [];
+    };
+    const flushQuote = () => {
+      if (!quoteLines.length) return;
+      out.push(`<blockquote class="xms-quote">${quoteLines.map(renderInline).join('<br>')}</blockquote>`);
+      quoteLines = [];
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        flushList();
+        flushQuote();
+        out.push('<div class="xms-gap"></div>');
+        continue;
+      }
+      if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        flushList();
+        flushQuote();
+        out.push('<hr class="xms-hr">');
+        continue;
+      }
+      const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+      if (hMatch) {
+        flushList();
+        flushQuote();
+        out.push(`<div class="xms-h xms-h${hMatch[1].length}">${renderInline(hMatch[2])}</div>`);
+        continue;
+      }
+      const qMatch = line.match(/^\s*>\s?(.*)$/);
+      if (qMatch) {
+        flushList();
+        quoteLines.push(qMatch[1]);
+        continue;
+      }
+      const ulMatch = line.match(/^\s*[-*]\s+(.+)$/);
+      if (ulMatch) {
+        flushQuote();
+        if (listType && listType !== 'ul') flushList();
+        listType = 'ul';
+        listItems.push(ulMatch[1]);
+        continue;
+      }
+      const olMatch = line.match(/^\s*(\d+)\.\s+(.+)$/);
+      if (olMatch) {
+        flushQuote();
+        if (listType && listType !== 'ol') flushList();
+        if (listType !== 'ol') olStart = Number(olMatch[1]) || 1;
+        listType = 'ol';
+        listItems.push(olMatch[2]);
+        continue;
+      }
+      flushList();
+      flushQuote();
+      out.push(`<div class="xms-p">${renderInline(line)}</div>`);
+    }
+    flushList();
+    flushQuote();
+    return out.join('');
   }
 
   function renderBox(data) {
@@ -295,7 +430,7 @@
             <span>${title}</span>
             ${timeHtml}
           </div>
-          <div class="xms-content">${esc(n.content)}</div>
+          <div class="xms-content">${renderSafeMarkdown(n.content)}</div>
         </div>
       `);
     });

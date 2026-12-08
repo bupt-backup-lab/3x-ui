@@ -16,7 +16,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "v2.5.8"
+var Version = "v2.5.9"
 
 func main() {
 	cfg, err := loadConfig()

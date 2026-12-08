@@ -77,7 +77,7 @@ func (l *subRateLimiter) allow(ip, subID string, cooldown time.Duration, now tim
 		}
 	}
 	if len(recent) >= 12 {
-		retryAfter := int(math.Ceil(cooldown.Sub(now.Sub(recent[0])).Seconds()))
+		retryAfter := int(math.Ceil((cooldown - now.Sub(recent[0])).Seconds()))
 		if retryAfter < 1 {
 			retryAfter = 1
 		}

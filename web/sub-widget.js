@@ -62,13 +62,33 @@
   }
 
   function isDarkTheme() {
-    const bg = getComputedStyle(document.body).backgroundColor || '';
-    const m = bg.match(/\d+/g);
-    if (m && m.length >= 3) {
-      const lum = 0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2]);
-      return lum < 128;
+    if (document.body.classList.contains('dark')) return true;
+    if (document.body.classList.contains('light')) return false;
+    const subLayout = document.querySelector('.subscription-page');
+    if (subLayout) {
+      return subLayout.classList.contains('is-dark');
+    }
+    if (document.documentElement.style.colorScheme === 'dark') return true;
+    if (document.documentElement.style.colorScheme === 'light') return false;
+
+    const candidates = [document.querySelector('.sub-card'), document.body];
+    for (const el of candidates) {
+      if (!el) continue;
+      const bg = getComputedStyle(el).backgroundColor || '';
+      const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      if (m) {
+        const alpha = m[4] === undefined ? 1 : Number(m[4]);
+        if (alpha === 0) continue;
+        const lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+        return lum < 128;
+      }
     }
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+
+  function syncTheme() {
+    const box = document.getElementById('xui-mon-sub-box');
+    if (box) box.classList.toggle('dark', isDarkTheme());
   }
 
   function injectStyles() {
@@ -77,81 +97,114 @@
     style.id = 'xui-mon-sub-style';
     style.textContent = `
       #xui-mon-sub-box {
-        margin: 12px 0 16px;
+        margin: 16px 0 18px;
         display: flex;
         flex-direction: column;
         gap: 10px;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+        text-align: left;
       }
       .xms-card {
         border-radius: 10px;
         padding: 12px 14px;
-        border: 1px solid #dbeafe;
-        background: #eff6ff;
-        color: #1e293b;
+        border: 1px solid #bfdbfe;
+        border-left: 4px solid #1677ff;
+        background: #f0f7ff;
+        color: #0f172a;
         font-size: 13px;
-        line-height: 1.55;
+        line-height: 1.6;
       }
       .xms-card.warn {
-        border-color: #fde68a;
+        border-color: #fcd34d;
+        border-left-color: #d97706;
         background: #fffbeb;
         color: #78350f;
       }
       .xms-card.danger {
-        border-color: #fecaca;
+        border-color: #fca5a5;
+        border-left-color: #dc2626;
         background: #fef2f2;
         color: #7f1d1d;
       }
       .xms-card.neutral {
         border-color: #e2e8f0;
+        border-left-color: #64748b;
         background: #f8fafc;
         color: #0f172a;
       }
       #xui-mon-sub-box.dark .xms-card {
         border-color: rgba(56, 189, 248, 0.35);
-        background: rgba(14, 116, 144, 0.18);
-        color: #e2e8f0;
+        border-left-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.20);
+        color: #f1f5f9;
       }
       #xui-mon-sub-box.dark .xms-card.warn {
-        border-color: rgba(251, 191, 36, 0.38);
-        background: rgba(180, 83, 9, 0.22);
-        color: #fde68a;
+        border-color: rgba(251, 191, 36, 0.40);
+        border-left-color: #fbbf24;
+        background: rgba(180, 83, 9, 0.24);
+        color: #fef3c7;
       }
       #xui-mon-sub-box.dark .xms-card.danger {
-        border-color: rgba(248, 113, 113, 0.4);
-        background: rgba(185, 28, 28, 0.24);
-        color: #fecaca;
+        border-color: rgba(248, 113, 113, 0.45);
+        border-left-color: #f87171;
+        background: rgba(185, 28, 28, 0.28);
+        color: #fee2e2;
       }
       #xui-mon-sub-box.dark .xms-card.neutral {
         border-color: #334155;
-        background: rgba(30, 41, 59, 0.72);
+        border-left-color: #94a3b8;
+        background: rgba(30, 41, 59, 0.78);
         color: #f1f5f9;
       }
       .xms-title {
         font-weight: 700;
-        font-size: 13.5px;
-        margin-bottom: 4px;
+        font-size: 14px;
+        margin-bottom: 6px;
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: flex-start;
         gap: 8px;
         flex-wrap: wrap;
+        color: inherit;
       }
       .xms-tag {
         font-size: 11px;
         font-weight: 600;
-        padding: 1px 7px;
+        padding: 1px 8px;
         border-radius: 999px;
-        background: rgba(2, 132, 199, 0.12);
-        color: #0369a1;
+        background: rgba(22, 119, 255, 0.12);
+        color: #0958d9;
+        border: 1px solid rgba(22, 119, 255, 0.24);
+      }
+      .xms-card.warn .xms-tag {
+        background: rgba(217, 119, 6, 0.14);
+        color: #b45309;
+        border-color: rgba(217, 119, 6, 0.28);
+      }
+      .xms-card.danger .xms-tag {
+        background: rgba(220, 38, 38, 0.12);
+        color: #b91c1c;
+        border-color: rgba(220, 38, 38, 0.28);
       }
       #xui-mon-sub-box.dark .xms-tag {
         background: rgba(56, 189, 248, 0.18);
         color: #7dd3fc;
+        border-color: rgba(56, 189, 248, 0.32);
+      }
+      #xui-mon-sub-box.dark .xms-card.warn .xms-tag {
+        background: rgba(251, 191, 36, 0.18);
+        color: #fde68a;
+        border-color: rgba(251, 191, 36, 0.35);
+      }
+      #xui-mon-sub-box.dark .xms-card.danger .xms-tag {
+        background: rgba(248, 113, 113, 0.20);
+        color: #fecaca;
+        border-color: rgba(248, 113, 113, 0.35);
       }
       .xms-content {
         white-space: pre-wrap;
         word-break: break-word;
+        color: inherit;
       }
       .xms-bar {
         width: 100%;
@@ -170,9 +223,9 @@
       .xms-bar-fill.warn { background: #d97706; }
       .xms-bar-fill.danger { background: #dc2626; }
       .xms-meta {
-        font-size: 11.5px;
+        font-size: 12px;
         opacity: 0.78;
-        margin-top: 5px;
+        margin-top: 6px;
       }
     `;
     document.head.appendChild(style);
@@ -226,7 +279,7 @@
     notices.forEach((n) => {
       const scopeLabel = n.scope === 'group' ? (data.group ? `分组通知 · ${data.group}` : '分组通知')
         : n.scope === 'client' ? '专属通知' : '系统公告';
-      const title = n.title ? esc(n.title) : '📢 通知公告';
+      const title = n.title ? `📢 ${esc(n.title)}` : '📢 通知公告';
       parts.push(`
         <div class="xms-card">
           <div class="xms-title">
@@ -245,15 +298,18 @@
       const tabs = document.querySelector('.sub-tabs');
       if (cardBody && tabs && tabs.parentElement === cardBody) {
         if (box.parentElement !== cardBody) cardBody.insertBefore(box, tabs);
+        syncTheme();
         return true;
       }
       if (cardBody) {
         if (box.parentElement !== cardBody) cardBody.prepend(box);
+        syncTheme();
         return true;
       }
       const app = document.getElementById('app');
       if (app && app.firstElementChild) {
         if (box.parentElement !== app.firstElementChild) app.firstElementChild.prepend(box);
+        syncTheme();
         return true;
       }
       return false;
@@ -266,6 +322,10 @@
       obs.observe(document.body, { childList: true, subtree: true });
       setTimeout(() => obs.disconnect(), 10000);
     }
+
+    // Reactively update widget theme when user clicks the 3x-ui light/dark toggle.
+    const themeObs = new MutationObserver(syncTheme);
+    themeObs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
   }
 
   const subId = resolveSubId();

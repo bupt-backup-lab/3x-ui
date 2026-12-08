@@ -510,6 +510,7 @@
     }
     .ms-opt:hover { background: var(--card-2); }
     .ms-opt.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .ms-opt.locked { cursor: not-allowed; }
     .ms-opt-sub { font-size: 11.5px; color: var(--muted); font-weight: 400; }
 
     /* Notice Markdown rendering & toolbar */
@@ -2312,7 +2313,8 @@
 
     function createTagSelect(mountEl, cfg = {}) {
       let options = Array.isArray(cfg.options) ? cfg.options : [];
-      let selected = Array.from(new Set((cfg.selected || []).map(v => String(v || '').trim()).filter(Boolean)));
+      let locked = Array.from(new Set((cfg.locked || []).map(v => String(v || '').trim()).filter(Boolean)));
+      let selected = Array.from(new Set((cfg.selected || []).map(v => String(v || '').trim()).filter(v => v && !locked.includes(v))));
       let single = Boolean(cfg.single);
       let disabled = Boolean(cfg.disabled);
       let placeholder = cfg.placeholder || '点击选择（可多选或输入筛选）...';
@@ -2343,13 +2345,19 @@
       };
 
       const renderChips = () => {
-        chipsWrap.innerHTML = selected.map(v => `
+        const lockedHtml = locked.map(v => `
+          <span class="ms-chip" title="当前来源对象，无法取消且不会重复创建">
+            <span>${esc(v)}</span>
+          </span>
+        `).join('');
+        const selectedHtml = selected.map(v => `
           <span class="ms-chip">
             <span>${esc(v)}</span>
             ${disabled ? '' : `<button type="button" class="ms-chip-x" data-rm="${esc(v)}" title="移除">×</button>`}
           </span>
         `).join('');
-        input.placeholder = selected.length ? (single ? '' : '继续选择或输入...') : placeholder;
+        chipsWrap.innerHTML = lockedHtml + selectedHtml;
+        input.placeholder = (selected.length || locked.length) ? (single ? '' : '继续选择其他目标或输入...') : placeholder;
         chipsWrap.querySelectorAll('.ms-chip-x').forEach(btn => {
           btn.onclick = (e) => {
             e.stopPropagation();
@@ -2370,7 +2378,7 @@
           input.value = '';
           setOpen(false);
         } else {
-          parts.forEach(p => { if (!selected.includes(p)) selected.push(p); });
+          parts.forEach(p => { if (!locked.includes(p) && !selected.includes(p)) selected.push(p); });
           input.value = '';
         }
         renderChips();
@@ -2378,6 +2386,7 @@
       };
 
       const toggleVal = (val) => {
+        if (!single && locked.includes(val)) return;
         if (single) {
           selected = [val];
           input.value = '';
@@ -2405,14 +2414,16 @@
             || String(o.sub || '').toLowerCase().includes(q);
         });
         const customRaw = input.value.trim();
-        const showCustom = Boolean(customRaw) && !options.some(o => o.value === customRaw) && !selected.includes(customRaw);
+        const showCustom = Boolean(customRaw) && !options.some(o => o.value === customRaw) && !selected.includes(customRaw) && !locked.includes(customRaw);
+        const selectableCount = options.filter(o => !locked.includes(o.value)).length;
+        const hasUnlocked = filtered.some(o => !locked.includes(o.value));
 
         const headHtml = `
           <div class="ms-drop-head">
-            <span>${single ? '单选模式' : `已选 ${selected.length} / ${options.length} 项`}</span>
+            <span>${single ? '单选模式' : (locked.length ? `已选新目标 ${selected.length} / ${selectableCount} 项` : `已选 ${selected.length} / ${options.length} 项`)}</span>
             ${!single ? `
               <span style="display:flex;gap:8px">
-                ${filtered.length ? '<a href="#" data-ms-all style="color:var(--accent);text-decoration:none">全选当前</a>' : ''}
+                ${hasUnlocked ? '<a href="#" data-ms-all style="color:var(--accent);text-decoration:none">全选当前</a>' : ''}
                 ${selected.length ? '<a href="#" data-ms-clear style="color:var(--muted);text-decoration:none">清空</a>' : ''}
               </span>
             ` : ''}
@@ -2425,9 +2436,10 @@
           </div>
         ` : '';
         const listHtml = filtered.length ? filtered.map(o => {
-          const isSel = selected.includes(o.value);
+          const isLocked = locked.includes(o.value);
+          const isSel = isLocked || selected.includes(o.value);
           return `
-            <div class="ms-opt ${isSel ? 'active' : ''}" data-ms-val="${esc(o.value)}">
+            <div class="ms-opt ${isSel ? 'active' : ''}${isLocked ? ' locked' : ''}" data-ms-val="${esc(o.value)}"${isLocked ? ' title="当前来源对象，无法取消且不会重复创建"' : ''}>
               <span>${esc(o.label || o.value)}</span>
               <span style="display:flex;align-items:center;gap:8px">
                 ${o.sub ? `<span class="ms-opt-sub">${esc(o.sub)}</span>` : ''}
@@ -2443,7 +2455,7 @@
           allBtn.onclick = (e) => {
             e.preventDefault();
             e.stopPropagation();
-            filtered.forEach(o => { if (!selected.includes(o.value)) selected.push(o.value); });
+            filtered.forEach(o => { if (!locked.includes(o.value) && !selected.includes(o.value)) selected.push(o.value); });
             renderChips();
             renderDrop();
           };
@@ -2512,13 +2524,20 @@
         getValues: () => {
           const extra = input.value.trim().split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
           const merged = [...selected];
-          extra.forEach(x => { if (!merged.includes(x)) merged.push(x); });
-          return single ? merged.slice(0, 1) : merged;
+          extra.forEach(x => { if (!locked.includes(x) && !merged.includes(x)) merged.push(x); });
+          const clean = merged.filter(x => !locked.includes(x));
+          return single ? clean.slice(0, 1) : clean;
         },
         setValues: (arr) => {
-          selected = Array.from(new Set((arr || []).map(v => String(v || '').trim()).filter(Boolean)));
+          selected = Array.from(new Set((arr || []).map(v => String(v || '').trim()).filter(v => v && !locked.includes(v))));
           if (single && selected.length > 1) selected = [selected[0]];
           input.value = '';
+          renderChips();
+          if (isOpen) renderDrop();
+        },
+        setLocked: (arr) => {
+          locked = Array.from(new Set((arr || []).map(v => String(v || '').trim()).filter(Boolean)));
+          if (locked.length) selected = selected.filter(x => !locked.includes(x));
           renderChips();
           if (isOpen) renderDrop();
         },
@@ -2534,6 +2553,7 @@
           box.classList.toggle('disabled', disabled);
           input.disabled = disabled;
           if (disabled) {
+            locked = [];
             selected = [];
             input.value = '';
             setOpen(false);
@@ -3052,6 +3072,11 @@ sub_filter_once on;`;
           noticePicker.setValues([]);
         }
         lastScopeType = st;
+        if (copyingNotice && copyingNotice.scopeKey && st === copyingNotice.scopeType) {
+          noticePicker.setLocked([copyingNotice.scopeKey]);
+        } else {
+          noticePicker.setLocked([]);
+        }
         if (st === 'global') {
           noticePicker.setDisabled(true, '全局通知无需选择对象（所有用户可见）');
         } else if (st === 'group') {
@@ -3180,7 +3205,7 @@ sub_filter_once on;`;
         const title = $('nTitle').value.trim();
         const content = $('nContent').value.trim();
         const enabled = $('nEnabled').checked;
-        if (scopeType !== 'global' && !keys.length) return showToast('请至少选择一个分组或客户端');
+        if (scopeType !== 'global' && !keys.length) return showToast(copyingNotice ? '请至少选择一个新目标分组或客户端（原对象已存在，不会重复创建）' : '请至少选择一个分组或客户端');
         if (!content) return showToast('请填写通知正文');
         const res = await apiFetch('./api/notices/upsert', {
           method: 'POST',

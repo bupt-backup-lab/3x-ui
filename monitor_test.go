@@ -1021,12 +1021,13 @@ func (m *mockMultiplierPanel) UpdateClientTraffic(_ context.Context, email strin
 func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	store := openTestStore(t)
 	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, store.loc)
+	const U int64 = 1000
 
 	_ = store.ApplyTrafficSnapshot(t0, &TrafficSnapshot{
 		Clients: []ClientTrafficRow{
-			{Email: "u1", Enable: true, Up: 0, Down: 0, Total: 100000},
-			{Email: "u2", Enable: true, Up: 0, Down: 0, Total: 100000},
-			{Email: "u3", Enable: true, Up: 0, Down: 0, Total: 100000},
+			{Email: "u1", Enable: true, Up: 0, Down: 0, Total: 100000 * U},
+			{Email: "u2", Enable: true, Up: 0, Down: 0, Total: 100000 * U},
+			{Email: "u3", Enable: true, Up: 0, Down: 0, Total: 100000 * U},
 		},
 	}, 60, nil)
 	_ = store.UpsertClientMetadata([]ClientMetaRow{
@@ -1036,12 +1037,12 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	})
 
 	enTrue := true
-	step := int64(2000)
+	step := 2000 * U // >= 1 MiB minimum clamp
 	idle := int64(30)
 	if err := store.SetMultiplierSettings(&enTrue, nil, nil, nil, &step, &idle); err != nil {
 		t.Fatalf("SetMultiplierSettings: %v", err)
 	}
-	if err := store.UpsertMultiplierRule("group", "vip", 1.25, 4000, 0); err != nil {
+	if err := store.UpsertMultiplierRule("group", "vip", 1.25, 4000*U, 0); err != nil {
 		t.Fatalf("UpsertMultiplierRule group: %v", err)
 	}
 	if err := store.UpsertMultiplierRule("client", "u2", 1.0, 0, 0); err != nil {
@@ -1054,15 +1055,15 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	panel := &mockMultiplierPanel{}
 
 	// Poll 1:
-	// - u1: total 3000 < 4000 threshold -> no pending
+	// - u1: total 3000*U < 4000*U threshold -> no pending
 	// - u2: exempt 1.0 -> no pending
-	// - u3: 1.3x -> extraUp=300, extraDown=3000 (total pending 3300 >= 2000 step -> flushes immediately)
+	// - u3: 1.3x -> extraUp=300*U, extraDown=3000*U (total pending 3300*U >= 2000*U step -> flushes immediately)
 	t1 := t0.Add(15 * time.Second)
 	snap1 := &TrafficSnapshot{
 		Clients: []ClientTrafficRow{
-			{Email: "u1", Enable: true, Up: 1000, Down: 2000, Total: 100000},
-			{Email: "u2", Enable: true, Up: 1000, Down: 4000, Total: 100000},
-			{Email: "u3", Enable: true, Up: 1000, Down: 10000, Total: 100000},
+			{Email: "u1", Enable: true, Up: 1000 * U, Down: 2000 * U, Total: 100000 * U},
+			{Email: "u2", Enable: true, Up: 1000 * U, Down: 4000 * U, Total: 100000 * U},
+			{Email: "u3", Enable: true, Up: 1000 * U, Down: 10000 * U, Total: 100000 * U},
 		},
 	}
 	if err := store.ApplyTrafficSnapshot(t1, snap1, 60, nil); err != nil {
@@ -1075,21 +1076,21 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	if len(fl1.Flushed) != 1 || fl1.Flushed[0] != "u3" {
 		t.Fatalf("expected only u3 flushed, got %+v", fl1)
 	}
-	if len(panel.updates) != 1 || panel.updates[0].email != "u3" || panel.updates[0].up != 1300 || panel.updates[0].down != 13000 {
+	if len(panel.updates) != 1 || panel.updates[0].email != "u3" || panel.updates[0].up != 1300*U || panel.updates[0].down != 13000*U {
 		t.Fatalf("unexpected u3 updateTraffic payload: %+v", panel.updates)
 	}
 
 	// Poll 2:
-	// - u1 crosses 4000 threshold (3000 -> 7000, delta 4000, eligible fraction = 3000/4000 = 0.75, factor = 0.25*0.75 = 0.1875)
-	//   extraUp = round(1000*0.1875)=188, extraDown = round(3000*0.1875)=563, pending=751 (< 2000 step)
-	// - u3 reports panel (1300+200=1500, 13000+1000=14000) -> MUST NOT double-count previously injected (300, 3000)!
-	//   real delta = (200, 1000), pending = (60, 300), total=360 (< 2000 step)
+	// - u1 crosses 4000*U threshold (3000*U -> 7000*U, delta 4000*U, eligible fraction = 3000/4000 = 0.75, factor = 0.25*0.75 = 0.1875)
+	//   extraUp = 187500, extraDown = 562500, pending=750000 (< 2000*U step)
+	// - u3 reports panel (1300*U+200*U=1500*U, 13000*U+1000*U=14000*U) -> MUST NOT double-count previously injected (300*U, 3000*U)!
+	//   real delta = (200*U, 1000*U), pending = (60*U, 300*U), total=360*U (< 2000*U step)
 	t2 := t0.Add(30 * time.Second)
 	snap2 := &TrafficSnapshot{
 		Clients: []ClientTrafficRow{
-			{Email: "u1", Enable: true, Up: 2000, Down: 5000, Total: 100000},
-			{Email: "u2", Enable: true, Up: 1000, Down: 4000, Total: 100000},
-			{Email: "u3", Enable: true, Up: 1500, Down: 14000, Total: 100000},
+			{Email: "u1", Enable: true, Up: 2000 * U, Down: 5000 * U, Total: 100000 * U},
+			{Email: "u2", Enable: true, Up: 1000 * U, Down: 4000 * U, Total: 100000 * U},
+			{Email: "u3", Enable: true, Up: 1500 * U, Down: 14000 * U, Total: 100000 * U},
 		},
 	}
 	if err := store.ApplyTrafficSnapshot(t2, snap2, 60, nil); err != nil {
@@ -1111,10 +1112,10 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	if len(flIdle.Flushed) != 2 || flIdle.Flushed[0] != "u1" || flIdle.Flushed[1] != "u3" {
 		t.Fatalf("expected u1 and u3 idle flushed, got %+v", flIdle)
 	}
-	if panel.updates[1].email != "u1" || panel.updates[1].up != 2188 || panel.updates[1].down != 5563 {
+	if panel.updates[1].email != "u1" || panel.updates[1].up != 2000*U+187500 || panel.updates[1].down != 5000*U+562500 {
 		t.Fatalf("unexpected u1 idle update: %+v", panel.updates[1])
 	}
-	if panel.updates[2].email != "u3" || panel.updates[2].up != 1560 || panel.updates[2].down != 14300 {
+	if panel.updates[2].email != "u3" || panel.updates[2].up != 1560*U || panel.updates[2].down != 14300*U {
 		t.Fatalf("unexpected u3 idle update: %+v", panel.updates[2])
 	}
 
@@ -1123,14 +1124,14 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetClientDetail u1: %v", err)
 	}
-	if d1.CycleRealUp != 2000 || d1.CycleRealDown != 5000 || d1.CurrentUp != 2188 || d1.CurrentDown != 5563 || d1.CycleInjectedUp != 188 || d1.CycleInjectedDown != 563 || !d1.MultiplierActive {
+	if d1.CycleRealUp != 2000*U || d1.CycleRealDown != 5000*U || d1.CurrentUp != 2000*U+187500 || d1.CurrentDown != 5000*U+562500 || d1.CycleInjectedUp != 187500 || d1.CycleInjectedDown != 562500 || !d1.MultiplierActive {
 		t.Fatalf("unexpected u1 dual ledger: %+v", d1)
 	}
 	d3, err := store.GetClientDetail("u3")
 	if err != nil {
 		t.Fatalf("GetClientDetail u3: %v", err)
 	}
-	if d3.TotalUp != 1200 || d3.TotalDown != 11000 || d3.CycleRealUp != 1200 || d3.CycleRealDown != 11000 || d3.CurrentUp != 1560 || d3.CurrentDown != 14300 || d3.CycleInjectedUp != 360 || d3.CycleInjectedDown != 3300 {
+	if d3.TotalUp != 1200*U || d3.TotalDown != 11000*U || d3.CycleRealUp != 1200*U || d3.CycleRealDown != 11000*U || d3.CurrentUp != 1560*U || d3.CurrentDown != 14300*U || d3.CycleInjectedUp != 360*U || d3.CycleInjectedDown != 3300*U {
 		t.Fatalf("unexpected u3 dual ledger (must not double count): %+v", d3)
 	}
 
@@ -1139,10 +1140,10 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetOverview: %v", err)
 	}
-	if ov.TodayUp != 4200 || ov.TodayDown != 20000 || ov.TotalUp != 4200 || ov.TotalDown != 20000 {
+	if ov.TodayUp != 4200*U || ov.TodayDown != 20000*U || ov.TotalUp != 4200*U || ov.TotalDown != 20000*U {
 		t.Fatalf("overview real totals polluted: today=(%d,%d) total=(%d,%d)", ov.TodayUp, ov.TodayDown, ov.TotalUp, ov.TotalDown)
 	}
-	if ov.CycleInjectedUp != 548 || ov.CycleInjectedDown != 3863 {
+	if ov.CycleInjectedUp != 547500 || ov.CycleInjectedDown != 3862500 {
 		t.Fatalf("unexpected overview cycleInjected: (%d,%d)", ov.CycleInjectedUp, ov.CycleInjectedDown)
 	}
 
@@ -1150,9 +1151,9 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	t3 := t2.Add(50 * time.Second)
 	snap3 := &TrafficSnapshot{
 		Clients: []ClientTrafficRow{
-			{Email: "u1", Enable: true, Up: 2188, Down: 5563, Total: 100000},
-			{Email: "u2", Enable: true, Up: 1000, Down: 4000, Total: 100000},
-			{Email: "u3", Enable: true, Up: 100, Down: 200, ResetCount: 1, Total: 100000},
+			{Email: "u1", Enable: true, Up: 2000*U + 187500, Down: 5000*U + 562500, Total: 100000 * U},
+			{Email: "u2", Enable: true, Up: 1000 * U, Down: 4000 * U, Total: 100000 * U},
+			{Email: "u3", Enable: true, Up: 100 * U, Down: 200 * U, ResetCount: 1, Total: 100000 * U},
 		},
 	}
 	if err := store.ApplyTrafficSnapshot(t3, snap3, 60, nil); err != nil {
@@ -1162,10 +1163,10 @@ func TestTrafficMultiplier_ThresholdDualLedgerAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetClientDetail u3 after reset: %v", err)
 	}
-	if d3AfterReset.CycleRealUp != 100 || d3AfterReset.CycleRealDown != 200 || d3AfterReset.CycleInjectedUp != 0 || d3AfterReset.CycleInjectedDown != 0 {
+	if d3AfterReset.CycleRealUp != 100*U || d3AfterReset.CycleRealDown != 200*U || d3AfterReset.CycleInjectedUp != 0 || d3AfterReset.CycleInjectedDown != 0 {
 		t.Fatalf("expected reset cycle counters for u3, got %+v", d3AfterReset)
 	}
-	if d3AfterReset.TotalUp != 1300 || d3AfterReset.TotalDown != 11200 || d3AfterReset.TotalInjectedUp != 360 || d3AfterReset.TotalInjectedDown != 3300 {
+	if d3AfterReset.TotalUp != 1300*U || d3AfterReset.TotalDown != 11200*U || d3AfterReset.TotalInjectedUp != 360*U || d3AfterReset.TotalInjectedDown != 3300*U {
 		t.Fatalf("expected historical totals preserved across reset for u3, got %+v", d3AfterReset)
 	}
 }

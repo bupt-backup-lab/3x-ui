@@ -775,7 +775,8 @@ func TestDailyQuota_GroupAndClientOverrideAndMidnightReenable(t *testing.T) {
 
 func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 	store := openTestStore(t)
-	now := time.Date(2026, 12, 8, 15, 0, 0, 0, store.loc)
+	nowBase := time.Now().In(store.loc)
+	now := time.Date(nowBase.Year(), nowBase.Month(), nowBase.Day(), 12, 0, 0, 0, store.loc)
 
 	_ = store.ApplyTrafficSnapshot(now, &TrafficSnapshot{
 		Clients: []ClientTrafficRow{

@@ -290,12 +290,22 @@ curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/i
 
 ### 1. 编辑通知内容
 在 `xui-monitor` Web UI 点击 **「🛡 日限额与公告」** -> **「📢 订阅页通知公告」**：
-- 选择 **「按分组发送」**，分组填 `vip10`；
-- 填写标题与正文（如：`每月20号0点重置100GB；每日防滥用限额20GB；新增节点/维护通知...`）并保存；
-- 也支持同时发一条 **「全局所有用户」** 公告或给某人的 **「指定单个客户端」** 公告。
+- 选择 **「按分组发送」**，分组填 `vip10`（也支持 **「全局所有用户」** 公告）；
+- 填写标题与正文（如：`每月20号0点重置100GB；每日防滥用限额20GB；新增节点/维护通知...`）并保存（同一分组或全局均支持发布多条通知并拖拽排序）。
 
-### 2. 随时在 Nginx 中启用 / 撤回
-参考模板 [`deploy/nginx-sub-notice.conf.example`](../deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅页面路径的 `location` 中加入以下 4 行（注意把 `/your_secret_monitor_path` 换成你的实际 `MONITOR_BASE_PATH`）：
+### 2. 随时在 Nginx 中启用 / 撤回（支持独立域名 & 同域子路径两种方式）
+参考模板 [`deploy/nginx-sub-notice.conf.example`](../deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅页面路径的 `location` 中按你的部署方式加入对应 4 行：
+
+- **方式 A：独立域名部署**（`xui-monitor` 与 `3x-ui` 使用不同域名 / 不同 Nginx 配置文件，如 `https://xui-monitor.example.com`）：
+
+```nginx
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+sub_filter_once on;
+sub_filter_types text/html;
+```
+
+- **方式 B：同域名子路径部署**（`xui-monitor` 与 `3x-ui` 面板挂在同一域名同份 Nginx 配置下，注意替换 `/your_secret_monitor_path`）：
 
 ```nginx
 proxy_set_header Accept-Encoding "";

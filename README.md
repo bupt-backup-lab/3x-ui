@@ -239,7 +239,18 @@ location ^~ /your_secret_monitor_path/ {
 }
 ```
 
-2. **订阅页分组通知 + 今日用量挂件（按需随时启用）**：参考模板 [`deploy/nginx-sub-notice.conf.example`](deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅路径的 `location` 中添加以下 4 行即可在客户端订阅界面显示分组/全局通知、今日流量进度与日限暂停提示（不需要时注释掉即可撤销）：
+2. **订阅页分组通知 + 今日用量挂件（按需随时启用）**：参考模板 [`deploy/nginx-sub-notice.conf.example`](deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅路径的 `location` 中按你的部署方式任选其一添加（不需要时注释掉即可撤销）：
+
+**方式 A：独立域名部署（推荐，`xui-monitor` 与 `3x-ui` 分别在不同域名 / 不同 Nginx 配置中，例如 `https://xui-monitor.example.com` + `https://sub.example.com`）：**
+
+```nginx
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+sub_filter_once on;
+sub_filter_types text/html;
+```
+
+**方式 B：同域名子路径部署（`xui-monitor` 与 `3x-ui` 共用同一个域名与同一份 Nginx `server` 配置）：**
 
 ```nginx
 proxy_set_header Accept-Encoding "";

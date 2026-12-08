@@ -963,6 +963,10 @@ func TestSubNoticesAndPublicSubInfoAndWidget(t *testing.T) {
 		t.Fatalf("unexpected bob sub-info: %+v", bobInfo)
 	}
 
+	if err := store.UpsertSubNotice(0, "client", "alice", "legacy", "unused", true, false); err == nil {
+		t.Fatalf("expected client scopeType to be rejected after removing client-scoped notices")
+	}
+
 	// Public widget JS is served without auth, forbids stale caching, and contains no scope tags.
 	reqW := httptest.NewRequest(http.MethodGet, "/mon/sub-widget.js", nil)
 	recW := httptest.NewRecorder()

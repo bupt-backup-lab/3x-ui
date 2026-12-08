@@ -402,6 +402,66 @@
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card);
     }
+    .notice-zone {
+      border-radius: 10px; border: 1px solid var(--border); padding: 10px 12px; margin-bottom: 10px;
+      background: var(--card);
+    }
+    .notice-zone.global {
+      border-left: 4px solid var(--accent);
+      background: linear-gradient(90deg, var(--accent-soft), transparent 180px), var(--card);
+    }
+    .notice-zone.group {
+      border-left: 4px solid var(--green);
+      background: linear-gradient(90deg, var(--green-soft), transparent 180px), var(--card);
+    }
+    .notice-zone.client {
+      border-left: 4px solid var(--amber);
+      background: linear-gradient(90deg, var(--amber-soft), transparent 180px), var(--card);
+    }
+    .notice-zone-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      font-size: 13px; font-weight: 700; margin-bottom: 8px;
+    }
+    .notice-subgrp { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+    .notice-subgrp:first-of-type { margin-top: 0; padding-top: 0; border-top: none; }
+    .notice-subgrp-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 12px; color: var(--text-2); margin-bottom: 6px; font-weight: 600;
+    }
+    .notice-item {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card-2);
+      transition: border-color .15s, opacity .15s, background .15s;
+    }
+    .notice-item.is-disabled { opacity: 0.62; }
+    .notice-item.is-editing { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+    .notice-item.dragging { opacity: 0.4; }
+    .notice-item.drag-over { border-color: var(--accent); border-style: dashed; background: var(--accent-soft); }
+    .drag-handle {
+      cursor: grab; user-select: none; color: var(--muted); padding: 2px 5px; border-radius: 4px;
+      font-size: 14px; line-height: 1; display: inline-flex; align-items: center; flex-shrink: 0;
+    }
+    .drag-handle:hover { background: var(--border); color: var(--text); }
+    .badge.green { background: var(--green-soft); color: var(--green); }
+    .badge.amber { background: var(--amber-soft); color: var(--amber); }
+    .sub-preview-box {
+      border-radius: 10px; padding: 12px; border: 1px solid var(--border); margin-top: 8px;
+      display: flex; flex-direction: column; gap: 8px; background: #ffffff; color: #0f172a;
+    }
+    .sub-preview-box.dark { background: #0f172a; color: #f1f5f9; border-color: #334155; }
+    .sub-preview-card {
+      border-radius: 10px; padding: 11px 13px; border: 1px solid #bae6fd; border-left: 4px solid #0284c7;
+      background: #f0f9ff; color: #0f172a; font-size: 13px; line-height: 1.55;
+    }
+    .sub-preview-card.pinned {
+      border-color: #fde68a; border-left-color: #d97706; background: #fffbeb; color: #78350f;
+    }
+    .sub-preview-box.dark .sub-preview-card {
+      border-color: rgba(56,189,248,.35); border-left-color: #38bdf8; background: rgba(14,116,144,.22); color: #f1f5f9;
+    }
+    .sub-preview-box.dark .sub-preview-card.pinned {
+      border-color: rgba(251,191,36,.40); border-left-color: #fbbf24; background: rgba(180,83,9,.24); color: #fef3c7;
+    }
     .code-pre {
       font-family: var(--mono); font-size: 11.5px; background: var(--bg); color: var(--text-2);
       border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto;
@@ -636,6 +696,8 @@
       policyConfig: null,
       noticesList: [],
       policyEditingNoticeId: 0,
+      policyPreviewTarget: '',
+      policyPreviewDark: false,
     };
 
     let autoTimer = null;
@@ -2196,10 +2258,14 @@
         $('pSaveSettingsBtn').onclick = async () => {
           const bytes = parseGBToBytes($('pDefaultGB').value);
           if (bytes === null) return showToast('请输入有效的非负 GB 数值');
+          const nextEnabled = $('pQuotaEnabled').checked;
+          if (cfg.enabled && !nextEnabled) {
+            if (!window.confirm('确定要停用「每日流量限额」自动控制吗？\n停用后，新超额的客户端将不会再被自动暂停。')) return;
+          }
           const res = await apiFetch('./api/quota/settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: $('pQuotaEnabled').checked, defaultDailyQuotaBytes: bytes }),
+            body: JSON.stringify({ enabled: nextEnabled, defaultDailyQuotaBytes: bytes }),
           });
           await applyQuotaResp(res);
         };
@@ -2288,14 +2354,107 @@ sub_filter_types text/html;`;
       const editingNotice = notices.find(x => Number(x.id) === Number(state.policyEditingNoticeId)) || null;
       if (!editingNotice) state.policyEditingNoticeId = 0;
 
+      // Split notices into 3 separated color-coded zones preserving backend sortOrder.
+      const globalNotices = notices.filter(n => n.scopeType === 'global');
+      const groupMap = new Map();
+      notices.filter(n => n.scopeType === 'group').forEach(n => {
+        if (!groupMap.has(n.scopeKey)) groupMap.set(n.scopeKey, []);
+        groupMap.get(n.scopeKey).push(n);
+      });
+      const clientMap = new Map();
+      notices.filter(n => n.scopeType === 'client').forEach(n => {
+        if (!clientMap.has(n.scopeKey)) clientMap.set(n.scopeKey, []);
+        clientMap.get(n.scopeKey).push(n);
+      });
+
+      const renderNoticeCard = (n, idx, totalInList) => {
+        const isEditing = editingNotice && Number(editingNotice.id) === Number(n.id);
+        const zoneCls = n.scopeType === 'global' ? 'accent' : n.scopeType === 'group' ? 'green' : 'amber';
+        const scopeText = n.scopeType === 'global' ? '全局' : n.scopeType === 'group' ? `分组: ${n.scopeKey}` : `指定: ${n.scopeKey}`;
+        return `
+          <div class="notice-item ${n.enabled ? '' : 'is-disabled'} ${isEditing ? 'is-editing' : ''}" draggable="true" data-nid="${n.id}">
+            <div style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:220px">
+              <span class="drag-handle" title="按住上下拖动调整显示顺序">⋮⋮</span>
+              <div style="flex:1;min-width:0">
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
+                  <span class="badge muted">#${idx + 1}</span>
+                  <span class="badge ${zoneCls}">${esc(scopeText)}</span>
+                  ${n.pinned ? '<span class="badge warn">置顶高亮</span>' : ''}
+                  <span class="badge ${n.enabled ? 'ok' : 'err'}">${n.enabled ? '已启用' : '已停用'}</span>
+                  <strong>${esc(n.title || '无标题')}</strong>
+                </div>
+                <div style="font-size:12.5px;white-space:pre-wrap;color:var(--text-2);word-break:break-word">${esc(n.content)}</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+              <button class="sm" data-move-notice="${n.id}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移一位">↑</button>
+              <button class="sm" data-move-notice="${n.id}" data-dir="1" ${idx === totalInList - 1 ? 'disabled' : ''} title="下移一位">↓</button>
+              <button class="sm" data-toggle-notice="${n.id}">${n.enabled ? '停用' : '启用'}</button>
+              <button class="sm" data-edit-notice="${n.id}">编辑</button>
+              <button class="sm" data-del-notice="${n.id}">删除</button>
+            </div>
+          </div>
+        `;
+      };
+
+      const renderZone = (kind, title, badgeText, badgeCls, innerHtml) => `
+        <div class="notice-zone ${kind}">
+          <div class="notice-zone-head">
+            <span style="display:flex;align-items:center;gap:8px">${title}<span class="badge ${badgeCls}">${badgeText}</span></span>
+            <span class="muted" style="font-size:11.5px;font-weight:400">同区内可按住 ⋮⋮ 拖动或用 ↑↓ 排序，前台同步生效</span>
+          </div>
+          ${innerHtml}
+        </div>
+      `;
+
+      const globalHtml = globalNotices.length
+        ? `<div class="policy-list" data-sort-list="global:">${globalNotices.map((n, i) => renderNoticeCard(n, i, globalNotices.length)).join('')}</div>`
+        : '<div class="muted" style="font-size:12px">暂无全局通知</div>';
+
+      const groupEntries = Array.from(groupMap.entries());
+      const groupHtml = groupEntries.length
+        ? groupEntries.map(([gKey, list]) => `
+            <div class="notice-subgrp">
+              <div class="notice-subgrp-head">
+                <span>📁 分组：<strong>${esc(gKey)}</strong>（${list.length} 条）</span>
+              </div>
+              <div class="policy-list" data-sort-list="group:${esc(gKey)}">${list.map((n, i) => renderNoticeCard(n, i, list.length)).join('')}</div>
+            </div>
+          `).join('')
+        : '<div class="muted" style="font-size:12px">暂无分组通知</div>';
+
+      const clientEntries = Array.from(clientMap.entries());
+      const clientHtml = clientEntries.length
+        ? clientEntries.map(([cKey, list]) => `
+            <div class="notice-subgrp">
+              <div class="notice-subgrp-head">
+                <span>👤 客户端：<strong>${esc(cKey)}</strong>（${list.length} 条）</span>
+              </div>
+              <div class="policy-list" data-sort-list="client:${esc(cKey)}">${list.map((n, i) => renderNoticeCard(n, i, list.length)).join('')}</div>
+            </div>
+          `).join('')
+        : '<div class="muted" style="font-size:12px">暂无指定用户通知</div>';
+
+      // Build preview targets from active groups & client notice keys
+      const previewGroupKeys = Array.from(new Set([...groups, ...groupMap.keys()])).filter(Boolean);
+      const previewClientKeys = Array.from(new Set([...clientMap.keys()])).filter(Boolean);
+      const previewOptions = [
+        { val: 'global:', label: '🌐 仅全局视角' },
+        ...previewGroupKeys.map(g => ({ val: `group:${g}`, label: `👥 分组视角：${g}` })),
+        ...previewClientKeys.map(c => ({ val: `client:${c}`, label: `👤 指定用户视角：${c}` })),
+      ];
+      if (!state.policyPreviewTarget || !previewOptions.some(o => o.val === state.policyPreviewTarget)) {
+        state.policyPreviewTarget = previewGroupKeys.length ? `group:${previewGroupKeys[0]}` : 'global:';
+      }
+
       body.innerHTML = `
-        <div class="policy-box">
-          <h4><span>${editingNotice ? `1. 编辑订阅页通知 (#${editingNotice.id})` : '1. 新增订阅页通知（支持同目标发多条）'}</span></h4>
+        <div class="policy-box" id="noticeEditorBox">
+          <h4><span>${editingNotice ? `1. 编辑订阅页通知 (#${editingNotice.id})` : '1. 新增订阅页通知（同对象支持多条）'}</span></h4>
           <div class="policy-row" style="margin-bottom:8px">
             <select id="nScopeType">
-              <option value="group">按分组发送（推荐）</option>
-              <option value="global">全局所有用户</option>
-              <option value="client">指定单个客户端</option>
+              <option value="group">👥 按分组发送（推荐）</option>
+              <option value="global">🌐 全局所有用户</option>
+              <option value="client">👤 指定单个客户端</option>
             </select>
             <input id="nScopeKey" list="nGroupDatalist" placeholder="填写分组名（如 neo）" style="min-width:180px;flex:1">
             <datalist id="nGroupDatalist">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
@@ -2303,9 +2462,9 @@ sub_filter_types text/html;`;
           </div>
           <div class="policy-row" style="margin-bottom:8px">
             <input id="nTitle" placeholder="通知标题（如：重要通知 / 节点更新）" style="flex:1;min-width:180px">
-            <label style="display:flex;align-items:center;gap:5px;font-size:12.5px">
+            <label style="display:flex;align-items:center;gap:5px;font-size:12.5px" title="新建时放到列表最前，且订阅页使用醒目高亮边框与置顶角标">
               <input type="checkbox" id="nPinned" style="width:auto">
-              <span>置顶</span>
+              <span>置顶高亮</span>
             </label>
             <label style="display:flex;align-items:center;gap:5px;font-size:12.5px">
               <input type="checkbox" id="nEnabled" checked style="width:auto">
@@ -2314,7 +2473,7 @@ sub_filter_types text/html;`;
           </div>
           <textarea id="nContent" rows="4" placeholder="填写通知正文（支持换行），例如：&#10;1. 本组每月 20 日 00:00 自动重置 100GB 流量；&#10;2. 为防单日异常消耗，每日上限 20GB，超额暂停后次日 00:00 自动恢复；&#10;3. 已新增日本/新加坡节点，请更新订阅。" style="width:100%;font:inherit;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;resize:vertical"></textarea>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
-            <span class="muted" style="font-size:12px">提示：分组名仅后台可见，用户订阅页只显示标题、置顶标记与正文，支持对同一分组发送多条通知。</span>
+            <span class="muted" style="font-size:12px">编辑/停用/再启用均保留原排序；用户订阅页完全不显示内部分组名。</span>
             <div style="display:flex;gap:8px">
               ${editingNotice ? '<button class="sm" id="nCancelEditBtn">取消编辑</button>' : ''}
               <button class="sm primary" id="nSaveBtn">${editingNotice ? '保存修改' : '新增通知'}</button>
@@ -2324,40 +2483,77 @@ sub_filter_types text/html;`;
 
         <div class="policy-box">
           <h4><span>2. 已配置的订阅页通知 (${notices.length})</span></h4>
-          <div class="policy-list">
-            ${notices.length ? notices.map(n => {
-              const scopeBadge = n.scopeType === 'global' ? '全局' : n.scopeType === 'group' ? `分组: ${n.scopeKey}` : `单人: ${n.scopeKey}`;
-              return `
-                <div class="policy-item" style="align-items:flex-start">
-                  <div style="flex:1;min-width:220px">
-                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
-                      <span class="badge ${n.scopeType === 'group' ? 'accent' : 'muted'}">${esc(scopeBadge)}</span>
-                      ${n.pinned ? '<span class="badge warn">置顶</span>' : ''}
-                      <span class="badge ${n.enabled ? 'ok' : 'err'}">${n.enabled ? '已启用' : '已停用'}</span>
-                      <strong>${esc(n.title || '无标题')}</strong>
-                    </div>
-                    <div style="font-size:12.5px;white-space:pre-wrap;color:var(--text-2)">${esc(n.content)}</div>
-                  </div>
-                  <div style="display:flex;gap:6px;flex-wrap:wrap">
-                    <button class="sm" data-toggle-notice="${n.id}">${n.enabled ? '停用' : '启用'}</button>
-                    <button class="sm" data-edit-notice="${n.id}">编辑</button>
-                    <button class="sm" data-del-notice="${n.id}">删除</button>
-                  </div>
-                </div>
-              `;
-            }).join('') : '<div class="muted" style="font-size:12px">暂无通知公告</div>'}
-          </div>
+          ${renderZone('global', '🌐 全局通知', `${globalNotices.length} 条`, 'accent', globalHtml)}
+          ${renderZone('group', '👥 分组通知', `${notices.filter(n => n.scopeType === 'group').length} 条`, 'green', groupHtml)}
+          ${renderZone('client', '👤 指定用户通知', `${notices.filter(n => n.scopeType === 'client').length} 条`, 'amber', clientHtml)}
         </div>
 
         <div class="policy-box">
           <h4>
-            <span>3. Nginx 接入片段（不改 3x-ui 源码，随时可加/可撤）</span>
+            <span>3. 👁 用户订阅页实时预览（所见即所得）</span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <select id="nPreviewTarget" style="font-size:12px;padding:4px 8px">
+                ${previewOptions.map(o => `<option value="${esc(o.val)}" ${o.val === state.policyPreviewTarget ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+              </select>
+              <button class="sm" id="nPreviewThemeBtn">${state.policyPreviewDark ? '☀ 预览亮色' : '🌙 预览暗色'}</button>
+            </div>
+          </h4>
+          <div id="nPreviewRender"></div>
+        </div>
+
+        <div class="policy-box">
+          <h4>
+            <span>4. Nginx 接入片段（不改 3x-ui 源码，随时可加/可撤）</span>
             <button class="sm" id="copyNginxSubBtn">📋 复制配置</button>
           </h4>
           <div class="client-sub">在反代 3x-ui 订阅路径的 Nginx <code>location</code> 中加入以下 3 行后重载 Nginx，即可在订阅页面展示通知公告、今日用量进度与日限暂停提示：</div>
           <pre class="code-pre">${esc(nginxSnippet)}</pre>
         </div>
       `;
+
+      const renderPreview = () => {
+        const box = $('nPreviewRender');
+        if (!box) return;
+        const target = state.policyPreviewTarget || 'global:';
+        const colonIdx = target.indexOf(':');
+        const pType = target.slice(0, colonIdx);
+        const pKey = target.slice(colonIdx + 1);
+        const matchedClient = pType === 'client' ? clients.find(c => c.email === pKey) : null;
+        const matchedGroup = pType === 'group' ? pKey : (matchedClient?.group || '');
+
+        const activeItems = notices.filter(n => {
+          if (!n.enabled || !(n.content || '').trim()) return false;
+          if (n.scopeType === 'global') return true;
+          if (n.scopeType === 'group') return Boolean(matchedGroup) && n.scopeKey === matchedGroup;
+          if (n.scopeType === 'client') return pType === 'client' && n.scopeKey === pKey;
+          return false;
+        });
+
+        box.innerHTML = `
+          <div class="sub-preview-box ${state.policyPreviewDark ? 'dark' : ''}">
+            ${activeItems.length ? activeItems.map(n => `
+              <div class="sub-preview-card ${n.pinned ? 'pinned' : ''}">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;margin-bottom:4px">
+                  ${n.pinned ? '<span class="badge warn">置顶</span>' : ''}
+                  <span>📢 ${esc(n.title || '通知公告')}</span>
+                </div>
+                <div style="white-space:pre-wrap;word-break:break-word">${esc(n.content)}</div>
+              </div>
+            `).join('') : '<div class="muted" style="font-size:12px">当前视角下暂无已启用的可见通知</div>'}
+          </div>
+        `;
+      };
+      renderPreview();
+
+      $('nPreviewTarget').onchange = () => {
+        state.policyPreviewTarget = $('nPreviewTarget').value;
+        renderPreview();
+      };
+      $('nPreviewThemeBtn').onclick = () => {
+        state.policyPreviewDark = !state.policyPreviewDark;
+        $('nPreviewThemeBtn').textContent = state.policyPreviewDark ? '☀ 预览亮色' : '🌙 预览暗色';
+        renderPreview();
+      };
 
       const syncScopeInput = () => {
         const st = $('nScopeType').value;
@@ -2413,15 +2609,97 @@ sub_filter_types text/html;`;
         });
         state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
         state.policyEditingNoticeId = 0;
-        showToast(id > 0 ? '通知修改已保存' : '新通知已添加');
+        showToast(id > 0 ? '通知修改已保存（排序保持不变）' : '新通知已添加');
         renderPolicyTab();
       };
+
+      const commitNoticeOrder = async (ids) => {
+        if (!ids || ids.length < 2) return;
+        const res = await apiFetch('./api/notices/reorder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        });
+        state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
+        showToast('排序已保存，前台展示顺序已同步');
+        renderPolicyTab();
+      };
+
+      // Drag-and-drop sorting strictly within each same-target list
+      let dragSrcEl = null;
+      let dragSrcList = null;
+      body.querySelectorAll('[data-sort-list]').forEach(listEl => {
+        listEl.querySelectorAll('.notice-item').forEach(itemEl => {
+          itemEl.addEventListener('dragstart', (e) => {
+            dragSrcEl = itemEl;
+            dragSrcList = listEl;
+            itemEl.classList.add('dragging');
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', itemEl.dataset.nid || '');
+            }
+          });
+          itemEl.addEventListener('dragend', () => {
+            itemEl.classList.remove('dragging');
+            listEl.querySelectorAll('.notice-item').forEach(el => el.classList.remove('drag-over'));
+            dragSrcEl = null;
+            dragSrcList = null;
+          });
+          itemEl.addEventListener('dragover', (e) => {
+            if (!dragSrcEl || dragSrcList !== listEl || dragSrcEl === itemEl) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+            itemEl.classList.add('drag-over');
+          });
+          itemEl.addEventListener('dragleave', () => {
+            itemEl.classList.remove('drag-over');
+          });
+          itemEl.addEventListener('drop', async (e) => {
+            if (!dragSrcEl || dragSrcList !== listEl || dragSrcEl === itemEl) return;
+            e.preventDefault();
+            itemEl.classList.remove('drag-over');
+            const children = Array.from(listEl.children);
+            const srcIdx = children.indexOf(dragSrcEl);
+            const dstIdx = children.indexOf(itemEl);
+            if (srcIdx < 0 || dstIdx < 0) return;
+            if (srcIdx < dstIdx) {
+              listEl.insertBefore(dragSrcEl, itemEl.nextSibling);
+            } else {
+              listEl.insertBefore(dragSrcEl, itemEl);
+            }
+            const orderedIds = Array.from(listEl.querySelectorAll('.notice-item')).map(el => Number(el.dataset.nid));
+            await commitNoticeOrder(orderedIds);
+          });
+        });
+      });
+
+      // Up/down button fallback for mobile & quick clicks
+      body.querySelectorAll('[data-move-notice]').forEach(btn => {
+        btn.onclick = async () => {
+          const nid = Number(btn.dataset.moveNotice || 0);
+          const dir = Number(btn.dataset.dir || 0);
+          const listEl = btn.closest('[data-sort-list]');
+          if (!listEl || !dir) return;
+          const orderedIds = Array.from(listEl.querySelectorAll('.notice-item')).map(el => Number(el.dataset.nid));
+          const idx = orderedIds.indexOf(nid);
+          const targetIdx = idx + dir;
+          if (idx < 0 || targetIdx < 0 || targetIdx >= orderedIds.length) return;
+          const tmp = orderedIds[idx];
+          orderedIds[idx] = orderedIds[targetIdx];
+          orderedIds[targetIdx] = tmp;
+          await commitNoticeOrder(orderedIds);
+        };
+      });
 
       body.querySelectorAll('[data-toggle-notice]').forEach(btn => {
         btn.onclick = async () => {
           const nid = Number(btn.dataset.toggleNotice || 0);
           const item = notices.find(x => Number(x.id) === nid);
           if (!item) return;
+          const label = `${item.scopeType === 'global' ? '全局' : item.scopeKey} · ${item.title || '无标题'}`;
+          if (item.enabled) {
+            if (!window.confirm(`确定要停用通知「${label}」吗？\n停用后用户订阅页将不再展示（原排序位置保持不变）。`)) return;
+          }
           const res = await apiFetch('./api/notices/upsert', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2436,7 +2714,7 @@ sub_filter_types text/html;`;
             }),
           });
           state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
-          showToast(item.enabled ? '通知已停用' : '通知已启用');
+          showToast(item.enabled ? '通知已停用（排序不变）' : '通知已启用（排序不变）');
           renderPolicyTab();
         };
       });
@@ -2446,6 +2724,9 @@ sub_filter_types text/html;`;
           const nid = Number(btn.dataset.editNotice || 0);
           state.policyEditingNoticeId = nid;
           renderPolicyTab();
+          const ed = $('noticeEditorBox');
+          if (ed) ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          if ($('nTitle')) $('nTitle').focus();
         };
       });
 

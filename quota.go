@@ -48,6 +48,7 @@ type SubNoticeRow struct {
 	Content   string `json:"content"`
 	Enabled   bool   `json:"enabled"`
 	Pinned    bool   `json:"pinned"`
+	SortOrder int    `json:"sortOrder"`
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
@@ -307,17 +308,20 @@ func (s *Store) migrateSubNoticesV2() error {
 	}
 	hasID := false
 	hasPinned := false
+	hasSortOrder := false
 	for rows.Next() {
 		var cid int
 		var name, ctype string
 		var notnull, pk int
 		var dflt any
 		if scanErr := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); scanErr == nil {
-			if name == "id" {
+			switch name {
+			case "id":
 				hasID = true
-			}
-			if name == "pinned" {
+			case "pinned":
 				hasPinned = true
+			case "sort_order":
+				hasSortOrder = true
 			}
 		}
 	}
@@ -328,6 +332,12 @@ func (s *Store) migrateSubNoticesV2() error {
 			if _, err := s.db.Exec(`ALTER TABLE sub_notices ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;`); err != nil {
 				return fmt.Errorf("alter sub_notices add pinned: %w", err)
 			}
+		}
+		if !hasSortOrder {
+			if _, err := s.db.Exec(`ALTER TABLE sub_notices ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;`); err != nil {
+				return fmt.Errorf("alter sub_notices add sort_order: %w", err)
+			}
+			_, _ = s.db.Exec(`UPDATE sub_notices SET sort_order = id * 10 WHERE sort_order = 0;`)
 		}
 		return nil
 	}
@@ -347,10 +357,11 @@ func (s *Store) migrateSubNoticesV2() error {
 			content TEXT NOT NULL DEFAULT '',
 			enabled INTEGER NOT NULL DEFAULT 1,
 			pinned INTEGER NOT NULL DEFAULT 0,
+			sort_order INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0
 		);`,
-		`INSERT INTO sub_notices_v2 (scope_type, scope_key, title, content, enabled, pinned, updated_at)
-		 SELECT scope_type, scope_key, title, content, enabled, 0, updated_at FROM sub_notices;`,
+		`INSERT INTO sub_notices_v2 (scope_type, scope_key, title, content, enabled, pinned, sort_order, updated_at)
+		 SELECT scope_type, scope_key, title, content, enabled, 0, rowid * 10, updated_at FROM sub_notices;`,
 		`DROP TABLE sub_notices;`,
 		`ALTER TABLE sub_notices_v2 RENAME TO sub_notices;`,
 	}
@@ -363,9 +374,10 @@ func (s *Store) migrateSubNoticesV2() error {
 }
 
 func (s *Store) ListSubNotices() ([]SubNoticeRow, error) {
-	rows, err := s.db.Query(`SELECT id, scope_type, scope_key, title, content, enabled, pinned, updated_at
+	rows, err := s.db.Query(`SELECT id, scope_type, scope_key, title, content, enabled, pinned, sort_order, updated_at
 		FROM sub_notices
-		ORDER BY pinned DESC, updated_at DESC, id DESC`)
+		ORDER BY CASE scope_type WHEN 'global' THEN 0 WHEN 'group' THEN 1 ELSE 2 END ASC,
+		         scope_key ASC, sort_order ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +387,7 @@ func (s *Store) ListSubNotices() ([]SubNoticeRow, error) {
 	for rows.Next() {
 		var r SubNoticeRow
 		var en, pin int
-		if err := rows.Scan(&r.ID, &r.ScopeType, &r.ScopeKey, &r.Title, &r.Content, &en, &pin, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ScopeType, &r.ScopeKey, &r.Title, &r.Content, &en, &pin, &r.SortOrder, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		r.Enabled = en != 0
@@ -408,9 +420,23 @@ func (s *Store) UpsertSubNotice(id int64, scopeType, scopeKey, title, content st
 	}
 	now := time.Now().Unix()
 	if id > 0 {
+		var oldScopeType, oldScopeKey string
+		var oldSortOrder int
+		if err := s.db.QueryRow(`SELECT scope_type, scope_key, sort_order FROM sub_notices WHERE id = ?`, id).Scan(&oldScopeType, &oldScopeKey, &oldSortOrder); err != nil {
+			if err == sql.ErrNoRows {
+				return fmt.Errorf("notice %d not found", id)
+			}
+			return err
+		}
+		sortOrder := oldSortOrder
+		if oldScopeType != scopeType || oldScopeKey != scopeKey {
+			var maxOrder int
+			_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM sub_notices WHERE scope_type = ? AND scope_key = ?`, scopeType, scopeKey).Scan(&maxOrder)
+			sortOrder = maxOrder + 10
+		}
 		res, err := s.db.Exec(
-			`UPDATE sub_notices SET scope_type=?, scope_key=?, title=?, content=?, enabled=?, pinned=?, updated_at=? WHERE id=?`,
-			scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, pin, now, id,
+			`UPDATE sub_notices SET scope_type=?, scope_key=?, title=?, content=?, enabled=?, pinned=?, sort_order=?, updated_at=? WHERE id=?`,
+			scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, pin, sortOrder, now, id,
 		)
 		if err != nil {
 			return err
@@ -420,11 +446,43 @@ func (s *Store) UpsertSubNotice(id int64, scopeType, scopeKey, title, content st
 		}
 		return nil
 	}
+
+	var maxOrder, minOrder int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0), COALESCE(MIN(sort_order), 10) FROM sub_notices WHERE scope_type = ? AND scope_key = ?`, scopeType, scopeKey).Scan(&maxOrder, &minOrder)
+	sortOrder := maxOrder + 10
+	if pinned {
+		sortOrder = minOrder - 10
+	}
 	_, err := s.db.Exec(
-		`INSERT INTO sub_notices (scope_type, scope_key, title, content, enabled, pinned, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, pin, now,
+		`INSERT INTO sub_notices (scope_type, scope_key, title, content, enabled, pinned, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, pin, sortOrder, now,
 	)
 	return err
+}
+
+func (s *Store) ReorderSubNotices(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE sub_notices SET sort_order = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, err := stmt.Exec((i+1)*10, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteSubNotice(id int64, scopeType, scopeKey string) error {

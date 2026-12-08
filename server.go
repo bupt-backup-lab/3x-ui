@@ -58,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/quota/reconcile", s.requireAuth(s.handleQuotaReconcile))
 	mux.HandleFunc("/api/notices", s.requireAuth(s.handleNoticesList))
 	mux.HandleFunc("/api/notices/upsert", s.requireAuth(s.handleNoticeUpsert))
+	mux.HandleFunc("/api/notices/reorder", s.requireAuth(s.handleNoticeReorder))
 	mux.HandleFunc("/api/notices/delete", s.requireAuth(s.handleNoticeDelete))
 	mux.HandleFunc("/", s.handleIndex)
 
@@ -170,7 +171,8 @@ func (s *Server) handleSubWidgetJS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if r.Method == http.MethodHead {
 		return
@@ -608,6 +610,30 @@ func (s *Server) handleNoticeUpsert(w http.ResponseWriter, r *http.Request) {
 		pinned = *req.Pinned
 	}
 	if err := s.store.UpsertSubNotice(req.ID, req.ScopeType, req.ScopeKey, req.Title, req.Content, en, pinned); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	list, err := s.store.ListSubNotices()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notices": list})
+}
+
+func (s *Server) handleNoticeReorder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.store.ReorderSubNotices(req.IDs); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}

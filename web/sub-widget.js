@@ -287,14 +287,15 @@
           timeStr = `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
         }
       }
-      const metaHtml = (pinTag || timeStr)
-        ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0">${pinTag}${timeStr ? `<span style="font-size:11px;font-weight:400;opacity:.68">${esc(timeStr)}</span>` : ''}</span>`
+      const timeHtml = timeStr
+        ? `<span style="margin-left:auto;font-size:11px;font-weight:400;opacity:.68">${esc(timeStr)}</span>`
         : '';
       parts.push(`
-        <div class="xms-card">
+        <div class="xms-card${n.pinned ? ' warn' : ''}">
           <div class="xms-title">
+            ${pinTag}
             <span>${title}</span>
-            ${metaHtml}
+            ${timeHtml}
           </div>
           <div class="xms-content">${esc(n.content)}</div>
         </div>

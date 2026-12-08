@@ -2671,20 +2671,41 @@
       const notices = Array.isArray(state.noticesList) ? state.noticesList : [];
       const basePath = location.pathname.replace(/\/+$/, '');
       const fullBaseUrl = `${location.origin}${basePath}`;
-      const nginxSnippetDomain =
-`# 方式 A：独立域名部署（推荐，例如 xui-monitor 与 3x-ui 分属不同域名/不同 nginx.conf）
-# 在反代 3x-ui 订阅路径的 Nginx location 块中加入以下 4 行：
-proxy_set_header Accept-Encoding "";
-sub_filter '</head>' '<script defer src="${fullBaseUrl}/sub-widget.js" data-api="${fullBaseUrl}/api/public/sub-info"><${'/' + 'script'}></head>';
-sub_filter_once on;
-sub_filter_types text/html;`;
       const subPathVal = basePath || '/your_secret_monitor_path';
+      const internalTargetBase = `http://127.0.0.1:8090${basePath}`;
+
+      const nginxSnippetStealth =
+`# ★ 方案一（强烈推荐 · 零暴露）：3x-ui 订阅站同源精确双路径反代
+# 效果：用户浏览器/F12 只看到订阅站自己的 /_sub_notice.js 与 /_sub_notice_info，完全隐藏监控域名与真实后台路径！
+#
+# 1) 加在 3x-ui 站点 HTTPS server { ... } 块内（若 xui-monitor 监听的不是 8090，请同步修改端口）：
+location = /_sub_notice.js {
+    proxy_pass ${internalTargetBase}/sub-widget.js;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+location = /_sub_notice_info {
+    proxy_pass ${internalTargetBase}/api/public/sub-info;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+
+# 2) 加在反代 3x-ui 订阅路径的 location 块内（完成后 nginx -t && nginx -s reload）：
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"><${'/' + 'script'}></head>';
+sub_filter_once on;`;
+
       const nginxSnippetPath =
-`# 方式 B：同域名子路径部署（xui-monitor 与 3x-ui 共用同一个域名与同一份 Nginx server 配置）
+`# 方案二（备选 · 同域子路径直连）：与 3x-ui 共用同一域名与 Nginx 配置时使用（注意：源码/F12 会看到子路径）
 proxy_set_header Accept-Encoding "";
 sub_filter '</head>' '<script defer src="${subPathVal}/sub-widget.js" data-api="${subPathVal}/api/public/sub-info"><${'/' + 'script'}></head>';
-sub_filter_once on;
-sub_filter_types text/html;`;
+sub_filter_once on;`;
+
+      const nginxSnippetDomain =
+`# 方案三（备选 · 独立域名直连）：注意！F12/源码会直接暴露监控域名和路径，注重隐蔽性请优先用方案一
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="${fullBaseUrl}/sub-widget.js" data-api="${fullBaseUrl}/api/public/sub-info"><${'/' + 'script'}></head>';
+sub_filter_once on;`;
 
       const editingNotice = notices.find(x => Number(x.id) === Number(state.policyEditingNoticeId)) || null;
       if (!editingNotice) state.policyEditingNoticeId = 0;
@@ -2831,14 +2852,18 @@ sub_filter_types text/html;`;
 
         <div class="policy-box">
           <h4>
-            <span>4. Nginx 接入片段（支持独立域名 / 同域子路径，随时可加可撤）</span>
+            <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span>4. Nginx 接入片段</span>
+              <span class="badge ok">★ 推荐方案一：同源精确反代 · 不暴露监控地址与路径</span>
+            </span>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button class="sm" id="copyNginxDomainBtn">📋 复制独立域名版</button>
-              <button class="sm" id="copyNginxSubBtn">📋 复制同域子路径版</button>
+              <button class="sm primary" id="copyNginxStealthBtn">⭐ 复制隐私隐藏版（推荐）</button>
+              <button class="sm" id="copyNginxSubBtn">📋 同域子路径版</button>
+              <button class="sm" id="copyNginxDomainBtn">📋 跨域名直连版</button>
             </div>
           </h4>
-          <div class="client-sub">在反代 <code>3x-ui</code> 订阅路径的 Nginx <code>location</code> 中按你的部署方式任选其一添加，重载 Nginx 后生效：</div>
-          <pre class="code-pre">${esc(nginxSnippetDomain + '\n\n' + nginxSnippetPath)}</pre>
+          <div class="client-sub">强烈建议使用<b>方案一</b>：由 <code>3x-ui</code> 订阅站自身 Nginx 内部转发两个精确 <code>location =</code>，浏览器端与 F12 完全看不到监控域名及 <code>${esc(basePath || '真实后台路径')}</code>：</div>
+          <pre class="code-pre">${esc(nginxSnippetStealth + '\n\n' + nginxSnippetPath + '\n\n' + nginxSnippetDomain)}</pre>
         </div>
       `;
 
@@ -3094,6 +3119,7 @@ sub_filter_types text/html;`;
         };
       });
 
+      $('copyNginxStealthBtn').onclick = () => copyText(nginxSnippetStealth);
       $('copyNginxDomainBtn').onclick = () => copyText(nginxSnippetDomain);
       $('copyNginxSubBtn').onclick = () => copyText(nginxSnippetPath);
     }

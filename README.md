@@ -239,29 +239,57 @@ location ^~ /your_secret_monitor_path/ {
 }
 ```
 
-2. **订阅页分组通知 + 今日用量挂件（按需随时启用）**：参考模板 [`deploy/nginx-sub-notice.conf.example`](deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅路径的 `location` 中按你的部署方式任选其一添加（不需要时注释掉即可撤销）：
+2. **订阅页分组通知 + 今日用量挂件（按需随时启用）**：参考模板 [`deploy/nginx-sub-notice.conf.example`](deploy/nginx-sub-notice.conf.example)，共有以下 3 种接入方式（不需要时注释掉即可无痕撤回）：
 
-**方式 A：独立域名部署（推荐，`xui-monitor` 与 `3x-ui` 分别在不同域名 / 不同 Nginx 配置中，例如 `https://xui-monitor.example.com` + `https://sub.example.com`）：**
+> **★ 强烈推荐「方案一（同源精确双路径反代 · 零暴露）」**：如果你为 `xui-monitor` 配置了独立隐私域名或随机 `MONITOR_BASE_PATH`（不希望终端用户在订阅页按 F12 看到监控地址与路径），请务必优先使用方案一！
+
+**★ 方案一（强烈推荐 · 零暴露隐蔽反代）：**
+
+1）在 `3x-ui` 订阅站的 HTTPS `server { ... }` 块中加入两个精确 `location =`（将 `/你的MONITOR_BASE_PATH` 替换为实际路径；若无前缀则不填）：
+
+```nginx
+location = /_sub_notice.js {
+    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/sub-widget.js;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+
+location = /_sub_notice_info {
+    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/api/public/sub-info;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+```
+
+2）在反代 `3x-ui` 订阅路径的 `location` 中加入以下 3 行（浏览器端仅请求同域 `/_sub_notice.js` 与 `/_sub_notice_info`，彻底隐藏监控域名与后台路径）：
 
 ```nginx
 proxy_set_header Accept-Encoding "";
-sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"></script></head>';
 sub_filter_once on;
-sub_filter_types text/html;
 ```
 
-**方式 B：同域名子路径部署（`xui-monitor` 与 `3x-ui` 共用同一个域名与同一份 Nginx `server` 配置）：**
+*(若 `xui-monitor` 与 `3x-ui` 不在同一台服务器，把 `127.0.0.1:8090` 改成内网 IP 或后台域名并加 `proxy_ssl_server_name on;` 即可，浏览器端依然零暴露。)*
+
+**方案二（备选 · 同域名子路径直连，共用同一域名与同一份 Nginx `server` 配置；注意源码/F12 会看到子路径）：**
 
 ```nginx
 proxy_set_header Accept-Encoding "";
 sub_filter '</head>' '<script defer src="/your_secret_monitor_path/sub-widget.js" data-api="/your_secret_monitor_path/api/public/sub-info"></script></head>';
 sub_filter_once on;
-sub_filter_types text/html;
+```
+
+**方案三（备选 · 独立域名跨站直连；注意！F12/源码会直接暴露监控域名和路径，注重隐蔽性请勿选此项）：**
+
+```nginx
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+sub_filter_once on;
 ```
 
 重载 Nginx：
 ```bash
-nginx -t && systemctl reload nginx
+nginx -t && nginx -s reload
 ```
 
 ---

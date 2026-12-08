@@ -1,24 +1,50 @@
 # 可选：为 3x-ui 订阅页面注入「分组/全局通知 + 今日流量进度 + 日限停用提示」挂件
 #
-# 根据你部署 xui-monitor 的方式，选择以下两种接法之一，
-# 添加到反代 3x-ui 订阅路径（如 location ~ ^/(sub|json|clash)/ 或自定义订阅 location）中，
-# 然后执行 nginx -t && nginx -s reload 生效（不用时注释掉即可无痕撤回）：
+# 配置完执行 nginx -t && nginx -s reload 即可生效（无需修改 3x-ui 源码；不用时注释掉即可无痕撤回）：
 
+# ==================================================================
+# ★ 方案一（强烈推荐 · 零暴露隐蔽反代）：由 3x-ui 订阅站 Nginx 内部精确转发
 # ------------------------------------------------------------------
-# 方式 A：独立域名部署（例如 xui-monitor 在 https://xui-monitor.example.com ，3x-ui 在 https://sub.example.com ）
-# 请将 https://xui-monitor.example.com 替换为你实际的监控域名（若挂在子路径下，末尾加上子路径）
-# ------------------------------------------------------------------
+# 安全优势：
+#   客户端在网页源码 / F12 Network 中只能看到 /_sub_notice.js 和 /_sub_notice_info，
+#   完全不会暴露你的 xui-monitor 域名、端口与随机后台路径！
+#
+# 步骤 1：在 3x-ui 订阅站的 HTTPS server { ... } 块中加入以下两个精确 "=" location
+#         （将 /你的MONITOR_BASE_PATH 替换为 monitor.env 中的 MONITOR_BASE_PATH；如无前缀则去掉这段）：
+# ==================================================================
+location = /_sub_notice.js {
+    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/sub-widget.js;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+
+location = /_sub_notice_info {
+    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/api/public/sub-info;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+
+# 步骤 2：在反代 3x-ui 订阅路径（如 location ~ ^/(sub|json|clash)/ 或自定义路径）中加入以下 3 行：
 proxy_set_header Accept-Encoding "";
-sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"></script></head>';
 sub_filter_once on;
-sub_filter_types text/html;
 
-# ------------------------------------------------------------------
-# 方式 B：同域名子路径部署（xui-monitor 与 3x-ui 面板共用同一个域名与同一份 Nginx server 配置）
-# 请将 /your_secret_monitor_path 替换为你在 monitor.env 中配置的 MONITOR_BASE_PATH
-# ------------------------------------------------------------------
+
+# ==================================================================
+# 方案二（备选 · 同域名子路径直连）：共用同一域名与 Nginx 配置时使用
+# 注意：源码 / F12 会暴露监控子路径，注重隐蔽性请优先使用上方【方案一】
+# ==================================================================
 # proxy_set_header Accept-Encoding "";
 # sub_filter '</head>' '<script defer src="/your_secret_monitor_path/sub-widget.js" data-api="/your_secret_monitor_path/api/public/sub-info"></script></head>';
 # sub_filter_once on;
-# sub_filter_types text/html;
+
+
+# ==================================================================
+# 方案三（备选 · 独立域名跨站直连）：不通过 3x-ui Nginx 中转，由用户浏览器直接请求监控域名
+# 注意！该方式会在用户 F12 / 源码中直接暴露监控域名和路径，注重隐私请优先使用上方【方案一】
+# ==================================================================
+# proxy_set_header Accept-Encoding "";
+# sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+# sub_filter_once on;
+
 

@@ -293,28 +293,53 @@ curl -fsSL https://raw.githubusercontent.com/bupt-backup-lab/3x-ui/xui-monitor/i
 - 支持 **「按分组发送（支持多选）」**、**「全局所有用户」** 以及 **「指定客户端（支持多选）」**——点击下拉框可直接多选多个分组/客户端（标签右侧点 `×` 取消），也可一次为同组/多人发多条通知；后台分三色独立展示，同区内支持拖拽排序并同步到前台；
 - 填写标题与正文（如：`每月20号0点重置100GB；每日防滥用限额20GB；新增节点/维护通知...`）并保存，同一目标支持发送多条通知。
 
-### 2. 随时在 Nginx 中启用 / 撤回（支持独立域名 & 同域子路径两种方式）
-参考模板 [`deploy/nginx-sub-notice.conf.example`](../deploy/nginx-sub-notice.conf.example)，在你反代 `3x-ui` 订阅页面路径的 `location` 中按你的部署方式加入对应 4 行：
+### 2. 随时在 Nginx 中启用 / 撤回（三种接入方案，★ 强烈推荐方案一零暴露反代）
+参考模板 [`deploy/nginx-sub-notice.conf.example`](../deploy/nginx-sub-notice.conf.example)：
 
-- **方式 A：独立域名部署**（`xui-monitor` 与 `3x-ui` 使用不同域名 / 不同 Nginx 配置文件，如 `https://xui-monitor.example.com`）：
+#### ★ 方案一（强烈推荐 · 隐私零暴露）：由 3x-ui 订阅站 Nginx 内部精确转发
+如果你希望 **彻底隐藏 `xui-monitor` 的域名和随机后台路径**（用户按 F12 看 Network 与网页源码时，只能看到订阅站自己的 `/_sub_notice.js` 和 `/_sub_notice_info`），请按本方案配置：
+
+1. 在 `3x-ui` 订阅站的 HTTPS `server { ... }` 块中加入以下两个精确匹配 `location =`（将 `/你的MONITOR_BASE_PATH` 替换为 `monitor.env` 里的 `MONITOR_BASE_PATH`；无前缀则省略）：
+
+```nginx
+location = /_sub_notice.js {
+    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/sub-widget.js;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+
+location = /_sub_notice_info {
+    proxy_pass http://127.0.0.1:8090/你的MONITOR_BASE_PATH/api/public/sub-info;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+```
+
+2. 在反代 `3x-ui` 订阅页面路径的 `location` 块中加入以下 3 行：
 
 ```nginx
 proxy_set_header Accept-Encoding "";
-sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+sub_filter '</head>' '<script defer src="/_sub_notice.js" data-api="/_sub_notice_info"></script></head>';
 sub_filter_once on;
-sub_filter_types text/html;
 ```
 
-- **方式 B：同域名子路径部署**（`xui-monitor` 与 `3x-ui` 面板挂在同一域名同份 Nginx 配置下，注意替换 `/your_secret_monitor_path`）：
+> 即使 `xui-monitor` 与 `3x-ui` 不在同一台 VPS，也只需将上述 `127.0.0.1:8090` 改成内网 IP 或后台域名并加 `proxy_ssl_server_name on;`，用户浏览器侧依然零暴露。
 
+#### 方案二（备选 · 同域名子路径直连，注意会暴露监控子路径）
 ```nginx
 proxy_set_header Accept-Encoding "";
 sub_filter '</head>' '<script defer src="/your_secret_monitor_path/sub-widget.js" data-api="/your_secret_monitor_path/api/public/sub-info"></script></head>';
 sub_filter_once on;
-sub_filter_types text/html;
 ```
 
-执行 `nginx -t && systemctl reload nginx` 后，该分组用户在浏览器打开订阅页面即可看到：
+#### 方案三（备选 · 独立域名跨站直连，注意！F12/源码会直接暴露监控域名与路径）
+```nginx
+proxy_set_header Accept-Encoding "";
+sub_filter '</head>' '<script defer src="https://xui-monitor.example.com/sub-widget.js" data-api="https://xui-monitor.example.com/api/public/sub-info"></script></head>';
+sub_filter_once on;
+```
+
+执行 `nginx -t && nginx -s reload` 后，该分组用户在浏览器打开订阅页面即可看到：
 - 分组通知 / 全局公告卡片；
 - 今日已用流量 / 日限额进度条（如 `12.40 GB / 20.00 GB`）；
 - 若因日限额被暂停，顶部会出现醒目的红色提示“**今日流量已达单日上限，已自动暂停，明日 00:00 自动恢复**”。

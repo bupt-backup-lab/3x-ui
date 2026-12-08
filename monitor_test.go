@@ -1253,3 +1253,63 @@ func TestMultiplierHTTPAPIAndPublicIsolation(t *testing.T) {
 		"email": "*",
 	})
 }
+
+func TestCoalesceDuplicateClientEmailsAndDiagnostics(t *testing.T) {
+	store := openTestStore(t)
+	t0 := time.Date(2026, 12, 9, 0, 10, 0, 0, store.loc)
+
+	// Simulate two inbound entries reporting the same email "me" in one snapshot.
+	snap0 := &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "me", InboundID: 1, Enable: true, Up: 100, Down: 200, Total: 1000},
+			{Email: "me", InboundID: 2, Enable: true, Up: 50, Down: 150, Total: 500},
+		},
+	}
+	if err := store.ApplyTrafficSnapshot(t0, snap0, 60, nil); err != nil {
+		t.Fatalf("poll 0: %v", err)
+	}
+	_ = store.UpsertClientMetadata([]ClientMetaRow{
+		{Email: "me", SubID: "sub-me", Group: "me", Enable: true},
+	})
+
+	enTrue := true
+	_ = store.SetQuotaSettings(&enTrue, nil)
+	_ = store.UpsertQuotaRule("group", "me", 1000)
+
+	// Next poll adds 400 up + 800 down across the two rows -> total today = 1200 >= 1000 limit!
+	t1 := t0.Add(15 * time.Second)
+	snap1 := &TrafficSnapshot{
+		Clients: []ClientTrafficRow{
+			{Email: "me", InboundID: 1, Enable: true, Up: 400, Down: 800, Total: 1000},
+			{Email: "me", InboundID: 2, Enable: true, Up: 150, Down: 350, Total: 500},
+		},
+	}
+	if err := store.ApplyTrafficSnapshot(t1, snap1, 60, nil); err != nil {
+		t.Fatalf("poll 1: %v", err)
+	}
+
+	panel := &mockPanelClient{}
+	rec, err := store.ReconcileDailyQuotas(context.Background(), t1, true, panel)
+	if err != nil {
+		t.Fatalf("ReconcileDailyQuotas: %v", err)
+	}
+	if len(rec.Disabled) != 1 || rec.Disabled[0] != "me" {
+		t.Fatalf("expected coalesced 'me' to be disabled, got %+v", rec)
+	}
+
+	qCfg, err := store.GetQuotaConfig(true)
+	if err != nil {
+		t.Fatalf("GetQuotaConfig: %v", err)
+	}
+	if qCfg.LastReconcileAt == 0 || !strings.Contains(qCfg.LastReconcileSummary, "me") {
+		t.Fatalf("expected diagnostic summary mentioning me, got %+v", qCfg)
+	}
+
+	mCfg, err := store.GetMultiplierConfig(true)
+	if err != nil {
+		t.Fatalf("GetMultiplierConfig: %v", err)
+	}
+	if mCfg.FlushStepBytes != 5*1024*1024 || mCfg.IdleFlushSeconds != 15 {
+		t.Fatalf("expected default step=5MB idle=15s, got step=%d idle=%d", mCfg.FlushStepBytes, mCfg.IdleFlushSeconds)
+	}
+}

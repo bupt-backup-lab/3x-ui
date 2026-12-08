@@ -65,6 +65,12 @@ type Store struct {
 	serverStatus            *ServerStatus
 	lastPollAt              time.Time
 	multiplierMasterEnabled bool
+	lastQuotaAt             int64
+	lastQuotaErr            string
+	lastQuotaSummary        string
+	lastMultAt              int64
+	lastMultErr             string
+	lastMultSummary         string
 }
 
 type ActiveNodeIPEntry struct {
@@ -693,6 +699,34 @@ func (s *Store) UpsertClientMetadata(rows []ClientMetaRow) error {
 // LifetimeSeeder optionally fetches historical lifetime traffic on first sight of a client.
 type LifetimeSeeder func(email string) (up, down int64, ok bool)
 
+// coalesceSnapshotClients merges duplicate client rows (e.g. if the same email appears in multiple inbounds).
+func coalesceSnapshotClients(rows []ClientTrafficRow) []ClientTrafficRow {
+	if len(rows) <= 1 {
+		return rows
+	}
+	idxByEmail := make(map[string]int, len(rows))
+	out := make([]ClientTrafficRow, 0, len(rows))
+	for _, r := range rows {
+		if r.Email == "" {
+			continue
+		}
+		if pos, ok := idxByEmail[r.Email]; ok {
+			out[pos].Up += r.Up
+			out[pos].Down += r.Down
+			out[pos].Total += r.Total
+			out[pos].Enable = out[pos].Enable || r.Enable
+			out[pos].ResetCount += r.ResetCount
+			if r.LastOnline > out[pos].LastOnline {
+				out[pos].LastOnline = r.LastOnline
+			}
+			continue
+		}
+		idxByEmail[r.Email] = len(out)
+		out = append(out, r)
+	}
+	return out
+}
+
 // ApplyTrafficSnapshot computes per-client deltas since the last poll and updates
 // cumulative totals, daily traffic, speed buckets, and single-IP approximate traffic.
 func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucketSeconds int, seeder LifetimeSeeder) error {
@@ -702,6 +736,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	if bucketSeconds < 5 {
 		bucketSeconds = 5
 	}
+	clients := coalesceSnapshotClients(snap.Clients)
 
 	nowLocal := now.In(s.loc)
 	dateStr := nowLocal.Format("2006-01-02")
@@ -738,7 +773,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 			onlineMap[email] = true
 		}
 	}
-	for _, c := range snap.Clients {
+	for _, c := range clients {
 		if c.Email != "" && isRecentOnlineTS(c.LastOnline) {
 			onlineMap[c.Email] = true
 		}
@@ -779,7 +814,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 
 	seededTotals := make(map[string][2]int64)
 	if seeder != nil {
-		for _, c := range snap.Clients {
+		for _, c := range clients {
 			if c.Email == "" {
 				continue
 			}
@@ -867,7 +902,7 @@ func (s *Store) ApplyTrafficSnapshot(now time.Time, snap *TrafficSnapshot, bucke
 	nextCacheUpdates := make(map[string]cachedClientState)
 	trafficDeltas := make(map[string]bool)
 
-	for _, c := range snap.Clients {
+	for _, c := range clients {
 		if c.Email == "" {
 			continue
 		}

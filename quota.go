@@ -36,6 +36,9 @@ type QuotaConfigResponse struct {
 	MasterEnabled          bool                 `json:"masterEnabled"`
 	Enabled                bool                 `json:"enabled"`
 	DefaultDailyQuotaBytes int64                `json:"defaultDailyQuotaBytes"`
+	LastReconcileAt        int64                `json:"lastReconcileAt,omitempty"`
+	LastReconcileError     string               `json:"lastReconcileError,omitempty"`
+	LastReconcileSummary   string               `json:"lastReconcileSummary,omitempty"`
 	GroupRules             []QuotaRule          `json:"groupRules"`
 	ClientRules            []QuotaRule          `json:"clientRules"`
 	ActivePauses           []DailyQuotaPauseRow `json:"activePauses"`
@@ -203,6 +206,11 @@ func (s *Store) GetQuotaConfig(masterEnabled bool) (*QuotaConfigResponse, error)
 		ClientRules:            []QuotaRule{},
 		ActivePauses:           []DailyQuotaPauseRow{},
 	}
+	s.mu.RLock()
+	resp.LastReconcileAt = s.lastQuotaAt
+	resp.LastReconcileError = s.lastQuotaErr
+	resp.LastReconcileSummary = s.lastQuotaSummary
+	s.mu.RUnlock()
 
 	rRows, err := s.db.Query(`SELECT scope_type, scope_key, limit_bytes, updated_at FROM daily_quota_rules ORDER BY scope_type ASC, scope_key ASC`)
 	if err != nil {
@@ -694,22 +702,46 @@ func (s *Store) upsertDailyQuotaPauses(rows []DailyQuotaPauseRow) error {
 	return tx.Commit()
 }
 
+func (s *Store) recordQuotaStatus(ts int64, err error, summary string) {
+	s.mu.Lock()
+	s.lastQuotaAt = ts
+	if err != nil {
+		s.lastQuotaErr = err.Error()
+	} else {
+		s.lastQuotaErr = ""
+	}
+	s.lastQuotaSummary = summary
+	s.mu.Unlock()
+}
+
 // ReconcileDailyQuotas enforces daily traffic limits against 3x-ui:
 //   - Re-enables clients paused on an earlier local date (midnight rollover).
 //   - Re-enables clients paused today if an admin raised/cleared their daily quota.
 //   - Disables enabled clients whose todayUp + todayDown reached their daily limit.
-func (s *Store) ReconcileDailyQuotas(ctx context.Context, now time.Time, masterEnabled bool, panel PanelClient) (*ReconcileResult, error) {
-	res := &ReconcileResult{}
+func (s *Store) ReconcileDailyQuotas(ctx context.Context, now time.Time, masterEnabled bool, panel PanelClient) (res *ReconcileResult, retErr error) {
+	res = &ReconcileResult{}
 	if !masterEnabled || panel == nil {
 		return res, nil
 	}
 	qctx, err := s.loadQuotaContext()
 	if err != nil {
+		s.recordQuotaStatus(now.Unix(), err, "")
 		return res, err
 	}
 	if !qctx.Enabled {
 		return res, nil
 	}
+	defer func() {
+		if retErr != nil {
+			s.recordQuotaStatus(now.Unix(), retErr, "")
+		} else {
+			summary := fmt.Sprintf("正常检查完成（停用 %d 人，恢复 %d 人）", len(res.Disabled), len(res.Reenabled))
+			if len(res.Disabled) > 0 || len(res.Reenabled) > 0 {
+				summary = fmt.Sprintf("停用 %d 人 %v，恢复 %d 人 %v", len(res.Disabled), res.Disabled, len(res.Reenabled), res.Reenabled)
+			}
+			s.recordQuotaStatus(now.Unix(), nil, summary)
+		}
+	}()
 
 	nowLocal := now.In(s.loc)
 	todayStr := nowLocal.Format("2006-01-02")

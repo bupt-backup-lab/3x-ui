@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	DefaultMultiplierFlushStepBytes   int64   = 25 * 1024 * 1024
-	DefaultMultiplierIdleFlushSeconds int64   = 30
+	DefaultMultiplierFlushStepBytes   int64   = 5 * 1024 * 1024
+	DefaultMultiplierIdleFlushSeconds int64   = 15
 	MinIdleMultiplierFlushBytes       int64   = 1
 	MaxTrafficMultiplier              float64 = 5.0
 )
@@ -56,6 +56,9 @@ type MultiplierConfigResponse struct {
 	DefaultMinDailyBytes int64                `json:"defaultMinDailyBytes"`
 	FlushStepBytes       int64                `json:"flushStepBytes"`
 	IdleFlushSeconds     int64                `json:"idleFlushSeconds"`
+	LastFlushAt          int64                `json:"lastFlushAt,omitempty"`
+	LastFlushError       string               `json:"lastFlushError,omitempty"`
+	LastFlushSummary     string               `json:"lastFlushSummary,omitempty"`
 	GroupRules           []MultiplierRule     `json:"groupRules"`
 	ClientRules          []MultiplierRule     `json:"clientRules"`
 	PendingStates        []MultiplierStateRow `json:"pendingStates"`
@@ -297,6 +300,11 @@ func (s *Store) GetMultiplierConfig(masterEnabled bool) (*MultiplierConfigRespon
 		ClientRules:          []MultiplierRule{},
 		PendingStates:        []MultiplierStateRow{},
 	}
+	s.mu.RLock()
+	resp.LastFlushAt = s.lastMultAt
+	resp.LastFlushError = s.lastMultErr
+	resp.LastFlushSummary = s.lastMultSummary
+	s.mu.RUnlock()
 
 	for _, r := range mctx.GroupRules {
 		resp.GroupRules = append(resp.GroupRules, r)
@@ -457,6 +465,18 @@ func (s *Store) ClearPendingMultiplier(email string) error {
 	return err
 }
 
+func (s *Store) recordMultStatus(ts int64, err error, summary string) {
+	s.mu.Lock()
+	s.lastMultAt = ts
+	if err != nil {
+		s.lastMultErr = err.Error()
+	} else {
+		s.lastMultErr = ""
+	}
+	s.lastMultSummary = summary
+	s.mu.Unlock()
+}
+
 // ReconcileMultipliers flushes accumulated multiplier deltas back to 3x-ui using UpdateClientTraffic
 // and synchronously advances client_totals.last_raw_up/down so the next poll does not double-count them.
 func (s *Store) ReconcileMultipliers(ctx context.Context, now time.Time, masterEnabled bool, snap *TrafficSnapshot, panel MultiplierPanelClient, force bool) (*MultiplierFlushResult, error) {
@@ -468,6 +488,7 @@ func (s *Store) ReconcileMultipliers(ctx context.Context, now time.Time, masterE
 	}
 	mctx, err := s.loadMultiplierContext()
 	if err != nil {
+		s.recordMultStatus(now.Unix(), err, "")
 		return res, err
 	}
 	if !mctx.Enabled {
@@ -475,7 +496,7 @@ func (s *Store) ReconcileMultipliers(ctx context.Context, now time.Time, masterE
 	}
 
 	snapMap := make(map[string]ClientTrafficRow, len(snap.Clients))
-	for _, c := range snap.Clients {
+	for _, c := range coalesceSnapshotClients(snap.Clients) {
 		if c.Email != "" {
 			snapMap[c.Email] = c
 		}
@@ -603,6 +624,14 @@ func (s *Store) ReconcileMultipliers(ctx context.Context, now time.Time, masterE
 
 		res.Flushed = append(res.Flushed, row.Email)
 		log.Printf("traffic multiplier flushed %s: +up=%d +down=%d -> panel=(%d, %d)", row.Email, addUp, addDown, targetUp, targetDown)
+	}
+
+	if len(res.Errors) > 0 {
+		s.recordMultStatus(nowUnix, fmt.Errorf("%s", strings.Join(res.Errors, "; ")), fmt.Sprintf("成功 %d 人，失败 %d 人", len(res.Flushed), len(res.Errors)))
+	} else if len(res.Flushed) > 0 {
+		s.recordMultStatus(nowUnix, nil, fmt.Sprintf("已同步 %d 人 %v", len(res.Flushed), res.Flushed))
+	} else if len(candidates) > 0 {
+		s.recordMultStatus(nowUnix, nil, fmt.Sprintf("队列待写 %d 人（未达步长 %d MB 或空闲 %ds）", len(candidates), mctx.FlushStepBytes/(1024*1024), mctx.IdleFlushSeconds))
 	}
 
 	return res, nil

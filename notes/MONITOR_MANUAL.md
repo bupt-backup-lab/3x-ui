@@ -15,6 +15,7 @@
 7. [Nginx 反向代理、零暴露订阅挂件与防刷限流完整模板](#7-nginx-反向代理零暴露订阅挂件与防刷限流完整模板)
 8. [性能开销、数据保留与测速差异说明](#8-性能开销数据保留与测速差异说明)
 9. [方案对比、技术边界与选型建议（vs 魔改 3x-ui / 商业机场面板）](#9-方案对比技术边界与选型建议vs-魔改-3x-ui--商业机场面板)
+10. [订阅防高频访问上线实战：实施、Cloudflare CDN 排查与验收清单](#10-订阅防高频访问上线实战实施cloudflare-cdn-排查与验收清单)
 
 ---
 
@@ -443,4 +444,93 @@ server {
 
 - **个人合租、熟人拼车、小团队防滥用与成本分摊（当前最佳）**：继续稳定使用 **`xui-monitor v2.8.0`**。推荐配置：**`5s` 轮询 + 倍率 `10MB / 30s`（或默认 `5MB / 15s`）+ 日限与倍率联动开启 + 订阅页日限展示保持关闭 + Nginx `limit_req` 防刷 + 公告写明基础规则**，兼顾超低内存（~15MB）、高隐蔽性与极低运维负担。
 - **未来若转型面向公网售卖的商业多机零售机场**：需要多台跨国 VPS 统一共享配额、同一用户按国家节点各自 `0.2x~3x` 计费、工单与在线支付体系时，再直接切换为 Xboard / V2Board + XrayR 体系。
+
+---
+
+## 10. 订阅防高频访问上线实战：实施、Cloudflare CDN 排查与验收清单
+
+### 10.1 开启订阅防刷与 Cloudflare 真实 IP 的利弊评估
+
+**结论：在生产环境开启这套限流 + CDN 真实 IP 还原完全是正收益，也是套用 CDN 后的标准安全做法。**
+
+- **核心收益**：
+  1. **精确拦截单个捣乱 IP，绝不误伤正常用户**：限流严格落到每个真实访客 IP（`rate=6r/m` + `burst=4`），恶意刷取者自己吃 `429`，同车其他人访问完全不受影响；
+  2. **三层流量削峰防穿透**：前端防抖挡掉普通连续 F5、`xui-monitor` 内存限流挡掉高频脚本查公告、`Nginx` 硬限流直接挡掉对 `3x-ui` 订阅入口的 CC/高频点击，数据库与容器零额外负载；
+  3. **日志与应急封禁准确可靠**：Nginx 仅针对 Cloudflare 公示回源网段信任 `CF-Connecting-IP`，直连攻击者伪造请求头会被自动忽略，同时 `access.log` 记录到真实攻击者 IP；
+  4. **防止后端枚举计数误伤**：`X-Real-IP` 透传准确后，多个不同正常用户不会挤在同一个 Cloudflare 节点 IP 上共用计数桶。
+- **唯一需知晓的小边界**：
+  - 当多名用户恰好共用同一公网出口（如同一公司内网 Wi-Fi 或学校宿舍）并在同一秒内集中刷新/导入订阅时，会共享该出口 IP 的 `burst` 名额。若遇到团队集中出口场景，把 `burst=4` 适当放宽到 `burst=8~10` 即可，不影响防刷能力。
+
+---
+
+### 10.2 三层联动实现步骤
+
+1. **第一层（前端挂件自防抖 · [web/sub-widget.js](../web/sub-widget.js) `v2.8.0` 自带）**
+   - 浏览器首次打开订阅页拉取 `/_sub_notice_info` 后，按 `subId` 存入 `sessionStorage` 并缓存 `10 秒`；用户在冷却期内普通按 `F5` 刷新直接复用本地缓存渲染，不重发接口请求。
+2. **第二层（后端公开接口保护 · [server.go](../server.go) `v2.8.0` 自带）**
+   - 读取 `SUB_INFO_COOLDOWN_SECONDS`（默认 `10` 秒）：同 IP + 同 `subId` 冷却期重发返回 HTTP `429` + `Retry-After`；单 IP 在一个窗口内连续请求超过 `12` 个不同 `subId` 直接判定为枚举扫描拦截。
+3. **第三层（Nginx 订阅入口硬防刷 · 在订阅站点配置中启用）**
+   - 在站点的 Nginx 配置（如 `/etc/nginx/conf.d/sub.conf` 顶部 `http` 上下文中）定义：`limit_req_zone $binary_remote_addr zone=sub_limit:10m rate=6r/m;`；
+   - 在 `location = /_sub_notice_info` 中加：`limit_req zone=sub_limit burst=3 nodelay; limit_req_status 429;` 以及 `proxy_set_header X-Real-IP $remote_addr;`、`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`；
+   - 在反代 `3x-ui` 订阅路径的 `location ~ ^/(your_sub_path|json|clash|...)/` 中加：`limit_req zone=sub_limit burst=4 nodelay; limit_req_status 429;`；
+   - **切记**：不要把 `sub_limit` 加在 `xui-monitor` 私有后台路径（`MONITOR_BASE_PATH`）上。
+
+---
+
+### 10.3 Cloudflare CDN 导致限流“看似不生效”的典型故障与排查
+
+#### 常见现象
+- 后端 `/_sub_notice_info` 连续请求能看到 `429`（因为 `xui-monitor` 优先读取 Cloudflare 透传的 `X-Forwarded-For`）；
+- 但从外网连发 6～8 次 `curl` 请求订阅地址时，Nginx 却全部放行返回 `200`/`404`，**迟迟不出 `429`**！
+
+#### 排查步骤（按顺序定位）
+1. **确认 Nginx 配置与实际加载行号**：
+   ```bash
+   grep -n "limit_req" /etc/nginx/conf.d/你的订阅站点.conf
+   nginx -t && nginx -s reload
+   ```
+   确认 `limit_req zone=sub_limit ...` 与 `limit_req_status 429;` 确实写在匹配订阅路径的 `location` 内。
+2. **检查 Nginx 日志里的客户端 IP（最关键一步）**：
+   ```bash
+   tail -n 10 /var/log/nginx/3xui.access.log
+   ```
+   - 如果日志第一列显示的是**每次都在变化的 Cloudflare 回源 IP**（常见 `104.22.x.x`、`104.23.x.x`、`172.64.x.x`、`172.70.x.x`、`162.158.x.x` 等），说明 Nginx 尚未启用 Cloudflare 真实 IP 还原！
+   - **根因**：未配置 `realip` 模块时，Nginx 的 `$binary_remote_addr` 取的是 TCP 对端 IP；Cloudflare 每次回源可能轮换不同的边缘 IP，导致 8 次请求分散到了多个 Cloudflare IP 桶中，单个 IP 达不到 `burst=4` 触发门槛。
+3. **直连本机绕过 CDN 做对照验证**：
+   ```bash
+   for i in $(seq 1 8); do
+     curl -s --resolve sub.example.com:443:127.0.0.1 -o /dev/null -w "第${i}次: %{http_code}\n" "https://sub.example.com/your_sub_path/test123"
+   done
+   ```
+   - 若直连本机时第 1～5 次放行、第 6～8 次立刻返回 `429`，即 **100% 实锤限流规则本身完全正确，问题纯粹出在 CDN 真实 IP 未还原**。
+4. **解决与修复**：
+   - 在 Nginx 启用 Cloudflare 真实 IP（通过 `nginx-tool` 菜单开启「Cloudflare 真实 IP」，或在 Nginx 引入 Cloudflare 官方 `set_real_ip_from` 网段列表并设置 `real_ip_header CF-Connecting-IP;`），随后执行 `nginx -t && nginx -s reload`。
+
+---
+
+### 10.4 上线后全链路验收清单
+
+1. **后端接口冷却验收**：
+   ```bash
+   for i in 1 2 3; do
+     curl -4 -s -o /dev/null -w "第${i}次 HTTP状态码: %{http_code}\n" "https://sub.example.com/_sub_notice_info?subId=test123"
+   done
+   ```
+   - 验收标准：第 1 次 `200`，冷却期内后续请求返回 **`429`**；等待 10 秒后恢复 `200`。
+2. **外网穿透 CDN 的 Nginx 订阅入口限流验收**：
+   ```bash
+   for i in $(seq 1 8); do
+     curl -4 -s -o /dev/null -w "第${i}次 HTTP状态码: %{http_code}\n" "https://sub.example.com/your_sub_path/test123"
+   done
+   ```
+   - 验收标准：前 5 次（`1 + burst=4`）正常到达 `3x-ui`（真实订阅返回 `200`，测试伪 ID 返回 `404`），**第 6、7、8 次被 Nginx 直接拦截并返回 `429`**。
+   *(注意：使用 `-4` 强制单栈可避免本机同时有 IPv4/IPv6 双栈测试时各自独立拥有配额带来的混淆。)*
+3. **日志真实 IP 验收**：
+   ```bash
+   tail -n 10 /var/log/nginx/3xui.access.log
+   ```
+   - 验收标准：首列已显示测试发起端的真实公网 IP，且能看到被拦截请求对应的 `429` 记录。
+4. **浏览器前端防抖验收**：
+   - 在浏览器打开真实订阅页并按 F12 查看 `Network`：首次出现 `_sub_notice_info`（`200`）；**10 秒内按 `F5` 普通刷新**，公告正常显示且不重发 `_sub_notice_info` 请求。
+
 

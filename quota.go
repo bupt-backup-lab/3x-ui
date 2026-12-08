@@ -57,7 +57,6 @@ type PublicNoticeItem struct {
 	ID        int64  `json:"id"`
 	Title     string `json:"title"`
 	Content   string `json:"content"`
-	Pinned    bool   `json:"pinned,omitempty"`
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
@@ -377,8 +376,7 @@ func (s *Store) migrateSubNoticesV2() error {
 func (s *Store) ListSubNotices() ([]SubNoticeRow, error) {
 	rows, err := s.db.Query(`SELECT id, scope_type, scope_key, title, content, enabled, pinned, sort_order, updated_at
 		FROM sub_notices
-		WHERE scope_type IN ('global', 'group')
-		ORDER BY CASE scope_type WHEN 'global' THEN 0 ELSE 1 END ASC,
+		ORDER BY CASE scope_type WHEN 'global' THEN 0 WHEN 'group' THEN 1 ELSE 2 END ASC,
 		         scope_key ASC, sort_order ASC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -405,12 +403,12 @@ func (s *Store) UpsertSubNotice(id int64, scopeType, scopeKey, title, content st
 	switch scopeType {
 	case "global":
 		scopeKey = ""
-	case "group":
+	case "group", "client":
 		if scopeKey == "" {
-			return fmt.Errorf("scopeKey is required for group notice")
+			return fmt.Errorf("scopeKey is required for %s notice", scopeType)
 		}
 	default:
-		return fmt.Errorf("invalid scopeType %q (only global or group allowed)", scopeType)
+		return fmt.Errorf("invalid scopeType %q", scopeType)
 	}
 	en := 0
 	if enabled {
@@ -449,15 +447,12 @@ func (s *Store) UpsertSubNotice(id int64, scopeType, scopeKey, title, content st
 		return nil
 	}
 
-	var maxOrder, minOrder int
-	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0), COALESCE(MIN(sort_order), 10) FROM sub_notices WHERE scope_type = ? AND scope_key = ?`, scopeType, scopeKey).Scan(&maxOrder, &minOrder)
+	var maxOrder int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM sub_notices WHERE scope_type = ? AND scope_key = ?`, scopeType, scopeKey).Scan(&maxOrder)
 	sortOrder := maxOrder + 10
-	if pinned {
-		sortOrder = minOrder - 10
-	}
 	_, err := s.db.Exec(
-		`INSERT INTO sub_notices (scope_type, scope_key, title, content, enabled, pinned, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, pin, sortOrder, now,
+		`INSERT INTO sub_notices (scope_type, scope_key, title, content, enabled, pinned, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+		scopeType, scopeKey, strings.TrimSpace(title), strings.TrimSpace(content), en, sortOrder, now,
 	)
 	return err
 }
@@ -557,6 +552,7 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 	qctx, _ := s.loadQuotaContext()
 	var maxLimit int64
 	groupSet := make(map[string]bool)
+	emailSet := make(map[string]bool)
 	for _, r := range matched {
 		resp.TodayUp += r.todayUp
 		resp.TodayDown += r.todayDown
@@ -566,6 +562,7 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 		if r.group != "" {
 			groupSet[r.group] = true
 		}
+		emailSet[r.email] = true
 		lim, _ := qctx.Resolve(r.email, r.group)
 		if lim > maxLimit {
 			maxLimit = lim
@@ -594,13 +591,14 @@ func (s *Store) GetPublicSubInfo(subID string, now time.Time) (*PublicSubInfoRes
 				matchedScope = true
 			case "group":
 				matchedScope = groupSet[n.ScopeKey]
+			case "client":
+				matchedScope = emailSet[n.ScopeKey]
 			}
 			if matchedScope {
 				resp.Notices = append(resp.Notices, PublicNoticeItem{
 					ID:        n.ID,
 					Title:     n.Title,
 					Content:   n.Content,
-					Pinned:    n.Pinned,
 					UpdatedAt: n.UpdatedAt,
 				})
 			}

@@ -2379,18 +2379,23 @@ sub_filter_types text/html;`;
       const editingNotice = notices.find(x => Number(x.id) === Number(state.policyEditingNoticeId)) || null;
       if (!editingNotice) state.policyEditingNoticeId = 0;
 
-      // Split notices into 2 separated color-coded zones (Global + Group) preserving backend sortOrder.
+      // Split notices into 3 separated color-coded zones (Global + Group + Client) preserving backend sortOrder.
       const globalNotices = notices.filter(n => n.scopeType === 'global');
       const groupMap = new Map();
       notices.filter(n => n.scopeType === 'group').forEach(n => {
         if (!groupMap.has(n.scopeKey)) groupMap.set(n.scopeKey, []);
         groupMap.get(n.scopeKey).push(n);
       });
+      const clientMap = new Map();
+      notices.filter(n => n.scopeType === 'client').forEach(n => {
+        if (!clientMap.has(n.scopeKey)) clientMap.set(n.scopeKey, []);
+        clientMap.get(n.scopeKey).push(n);
+      });
 
       const renderNoticeCard = (n, idx, totalInList) => {
         const isEditing = editingNotice && Number(editingNotice.id) === Number(n.id);
-        const zoneCls = n.scopeType === 'global' ? 'accent' : 'green';
-        const scopeText = n.scopeType === 'global' ? '全局' : `分组: ${n.scopeKey}`;
+        const zoneCls = n.scopeType === 'global' ? 'accent' : n.scopeType === 'group' ? 'green' : 'amber';
+        const scopeText = n.scopeType === 'global' ? '全局' : n.scopeType === 'group' ? `分组: ${n.scopeKey}` : `指定: ${n.scopeKey}`;
         return `
           <div class="notice-item ${n.enabled ? '' : 'is-disabled'} ${isEditing ? 'is-editing' : ''}" draggable="true" data-nid="${n.id}">
             <div style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:220px">
@@ -2399,7 +2404,6 @@ sub_filter_types text/html;`;
                 <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px">
                   <span class="badge muted">#${idx + 1}</span>
                   <span class="badge ${zoneCls}">${esc(scopeText)}</span>
-                  ${n.pinned ? '<span class="badge warn">置顶高亮</span>' : ''}
                   <span class="badge ${n.enabled ? 'ok' : 'err'}">${n.enabled ? '已启用' : '已停用'}</span>
                   <strong>${esc(n.title || '无标题')}</strong>
                 </div>
@@ -2443,11 +2447,25 @@ sub_filter_types text/html;`;
           `).join('')
         : '<div class="muted" style="font-size:12px">暂无分组通知</div>';
 
-      // Build preview targets from active groups
+      const clientEntries = Array.from(clientMap.entries());
+      const clientHtml = clientEntries.length
+        ? clientEntries.map(([cKey, list]) => `
+            <div class="notice-subgrp">
+              <div class="notice-subgrp-head">
+                <span>👤 客户端：<strong>${esc(cKey)}</strong>（${list.length} 条）</span>
+              </div>
+              <div class="policy-list" data-sort-list="client:${esc(cKey)}">${list.map((n, i) => renderNoticeCard(n, i, list.length)).join('')}</div>
+            </div>
+          `).join('')
+        : '<div class="muted" style="font-size:12px">暂无指定用户通知</div>';
+
+      // Build preview targets from active groups & client notice keys
       const previewGroupKeys = Array.from(new Set([...groups, ...groupMap.keys()])).filter(Boolean);
+      const previewClientKeys = Array.from(new Set([...clientMap.keys()])).filter(Boolean);
       const previewOptions = [
         { val: 'global:', label: '🌐 仅全局视角' },
         ...previewGroupKeys.map(g => ({ val: `group:${g}`, label: `👥 分组视角：${g}` })),
+        ...previewClientKeys.map(c => ({ val: `client:${c}`, label: `👤 指定用户视角：${c}` })),
       ];
       if (!state.policyPreviewTarget || !previewOptions.some(o => o.val === state.policyPreviewTarget)) {
         state.policyPreviewTarget = previewGroupKeys.length ? `group:${previewGroupKeys[0]}` : 'global:';
@@ -2460,16 +2478,14 @@ sub_filter_types text/html;`;
             <select id="nScopeType">
               <option value="group">👥 按分组发送（推荐）</option>
               <option value="global">🌐 全局所有用户</option>
+              <option value="client">👤 指定单个客户端</option>
             </select>
             <input id="nScopeKey" list="nGroupDatalist" placeholder="填写分组名（如 neo）" style="min-width:180px;flex:1">
             <datalist id="nGroupDatalist">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+            <datalist id="nClientDatalist">${clients.map(c => `<option value="${esc(c.email)}">`).join('')}</datalist>
           </div>
           <div class="policy-row" style="margin-bottom:8px">
             <input id="nTitle" placeholder="通知标题（如：重要通知 / 节点更新）" style="flex:1;min-width:180px">
-            <label style="display:flex;align-items:center;gap:5px;font-size:12.5px" title="新建时放到列表最前，且订阅页使用醒目高亮边框与置顶角标">
-              <input type="checkbox" id="nPinned" style="width:auto">
-              <span>置顶高亮</span>
-            </label>
             <label style="display:flex;align-items:center;gap:5px;font-size:12.5px">
               <input type="checkbox" id="nEnabled" checked style="width:auto">
               <span>启用</span>
@@ -2489,6 +2505,7 @@ sub_filter_types text/html;`;
           <h4><span>2. 已配置的订阅页通知 (${notices.length})</span></h4>
           ${renderZone('global', '🌐 全局通知', `${globalNotices.length} 条`, 'accent', globalHtml)}
           ${renderZone('group', '👥 分组通知', `${notices.filter(n => n.scopeType === 'group').length} 条`, 'green', groupHtml)}
+          ${renderZone('client', '👤 指定用户通知', `${notices.filter(n => n.scopeType === 'client').length} 条`, 'amber', clientHtml)}
         </div>
 
         <div class="policy-box">
@@ -2524,21 +2541,22 @@ sub_filter_types text/html;`;
         const colonIdx = target.indexOf(':');
         const pType = target.slice(0, colonIdx);
         const pKey = target.slice(colonIdx + 1);
-        const matchedGroup = pType === 'group' ? pKey : '';
+        const matchedClient = pType === 'client' ? clients.find(c => c.email === pKey) : null;
+        const matchedGroup = pType === 'group' ? pKey : (matchedClient?.group || '');
 
         const activeItems = notices.filter(n => {
           if (!n.enabled || !(n.content || '').trim()) return false;
           if (n.scopeType === 'global') return true;
           if (n.scopeType === 'group') return Boolean(matchedGroup) && n.scopeKey === matchedGroup;
+          if (n.scopeType === 'client') return pType === 'client' && n.scopeKey === pKey;
           return false;
         });
 
         box.innerHTML = `
           <div class="sub-preview-box ${state.policyPreviewDark ? 'dark' : ''}">
             ${activeItems.length ? activeItems.map(n => `
-              <div class="sub-preview-card ${n.pinned ? 'pinned' : ''}">
+              <div class="sub-preview-card">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;margin-bottom:4px">
-                  ${n.pinned ? '<span class="badge warn">置顶</span>' : ''}
                   <span>📢 ${esc(n.title || '通知公告')}</span>
                 </div>
                 <div style="white-space:pre-wrap;word-break:break-word">${esc(n.content)}</div>
@@ -2565,11 +2583,15 @@ sub_filter_types text/html;`;
         if (st === 'global') {
           inp.value = '';
           inp.disabled = true;
-          inp.placeholder = '全局通知无需填写分组名';
-        } else {
+          inp.placeholder = '全局通知无需填写对象';
+        } else if (st === 'group') {
           inp.disabled = false;
           inp.setAttribute('list', 'nGroupDatalist');
           inp.placeholder = '填写或选择分组名（如 neo）';
+        } else {
+          inp.disabled = false;
+          inp.setAttribute('list', 'nClientDatalist');
+          inp.placeholder = '填写或选择客户端邮箱';
         }
       };
       $('nScopeType').onchange = syncScopeInput;
@@ -2579,7 +2601,6 @@ sub_filter_types text/html;`;
         $('nScopeKey').value = editingNotice.scopeKey || '';
         $('nTitle').value = editingNotice.title || '';
         $('nContent').value = editingNotice.content || '';
-        $('nPinned').checked = Boolean(editingNotice.pinned);
         $('nEnabled').checked = Boolean(editingNotice.enabled);
       } else {
         syncScopeInput();
@@ -2598,14 +2619,13 @@ sub_filter_types text/html;`;
         const scopeKey = $('nScopeKey').value.trim();
         const title = $('nTitle').value.trim();
         const content = $('nContent').value.trim();
-        const pinned = $('nPinned').checked;
         const enabled = $('nEnabled').checked;
         if (scopeType !== 'global' && !scopeKey) return showToast('请填写分组名或客户端邮箱');
         if (!content) return showToast('请填写通知正文');
         const res = await apiFetch('./api/notices/upsert', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id, scopeType, scopeKey, title, content, enabled, pinned }),
+          body: JSON.stringify({ id, scopeType, scopeKey, title, content, enabled, pinned: false }),
         });
         state.noticesList = Array.isArray(res?.notices) ? res.notices : [];
         state.policyEditingNoticeId = 0;

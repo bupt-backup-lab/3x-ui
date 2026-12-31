@@ -87,3 +87,104 @@ git rebase main
 - `IndexPage.tsx`、`LoginPage.tsx`、`panelRoutes.tsx`、`CommandPalette.tsx`、`overview-global-range.test.tsx` 保持不引入 `SponsorSlot` 与 `/sponsors` 路由。
 - `internal/web/service/panel/sponsor.go` 保持空返回、无外网请求。
 - `.github/workflows/docker.yml` 保留 `mainuse` 分支触发与 `ghcr.io/${{ github.repository }}` 推送配置。
+
+---
+
+## 五、Podman 容器升级指南（含 systemd 托管场景）
+
+从旧版本（如 `3.12` / `no-ads`）升级到 `ghcr.io/bupt-backup-lab/3x-ui:mainuse` 时，**先确认容器是否由 `systemd` 托管**。若由 `systemd` 托管，必须先通过 `systemctl stop` 停服，再更新镜像与启动，避免 `Restart=always` 自动拉起旧容器或与 `podman compose up` 产生端口/名称冲突。
+
+### 1. 查找与确认当前服务
+
+```bash
+# 查看容器名称、状态与主进程 PID
+podman ps -a --format "table {{.Names}}\t{{.Status}}\t{{.Pid}}"
+
+# 用查到的 PID 反查所属 systemd 服务名（rootless 环境加 --user）
+systemctl status <PID>
+
+# 或直接搜索包含 podman 的服务文件
+ls -la /etc/systemd/system/*.service 2>/dev/null
+grep -rn "podman" /etc/systemd/system/ ~/.config/systemd/user/ 2>/dev/null
+```
+
+查看服务文件里的 `ExecStart=` 启动模式（以系统级服务 `/etc/systemd/system/container-3xui.service` 为例；用户级服务请改用 `systemctl --user`）：
+
+```bash
+cat /etc/systemd/system/container-3xui.service
+```
+
+### 2. 场景 A：`podman generate systemd --new`（`ExecStart=` 为 `podman run --rm --replace ...`）
+
+这是 Podman 4.x 常见模式：容器由 `systemd` 在启动时按服务文件里的 `podman run` 参数现拉现建，**升级后不需要、也不应再运行 `podman compose up`**。
+
+```bash
+# 1. 停止服务（ExecStopPost 会自动清理旧容器）
+systemctl stop container-3xui.service
+
+# 2. 查看数据库挂载路径并备份 SQLite 数据库
+podman inspect <容器名> --format '{{json .Mounts}}'
+cp -a /path/to/3xui/db/x-ui.db /path/to/3xui/db/x-ui.db.bak.$(date +%F)
+
+# 3. 拉取 mainuse 新镜像
+podman pull ghcr.io/bupt-backup-lab/3x-ui:mainuse
+
+# 4. 更新 .service 文件中的镜像标签（若原本为 :latest 可跳过）
+sed -i 's|ghcr.io/bupt-backup-lab/3x-ui:no-ads|ghcr.io/bupt-backup-lab/3x-ui:mainuse|' /etc/systemd/system/container-3xui.service
+grep '3x-ui' /etc/systemd/system/container-3xui.service
+
+# 5. 重载配置并启动服务
+systemctl daemon-reload
+systemctl start container-3xui.service
+systemctl status container-3xui.service
+```
+
+> 可选：如果当初保留了 `docker-compose.yml` 作为留档模板，可同步把其中的 `image:` 改为 `ghcr.io/bupt-backup-lab/3x-ui:mainuse`，但日常启停统一只用 `systemctl start/stop/restart container-3xui.service`。
+
+### 3. 场景 B：`podman generate systemd` 未加 `--new`（`ExecStart=` 为 `podman start ...`）
+
+此模式下 `systemd` 绑定固定容器（或容器 ID），需先停服并按原参数重建同名容器：
+
+```bash
+# 1. 先检查并记录原容器的挂载、端口与环境变量
+podman inspect <容器名>
+
+# 2. 停止服务并备份数据库
+systemctl stop <service-name>
+cp -a /path/to/3xui/db/x-ui.db /path/to/3xui/db/x-ui.db.bak.$(date +%F)
+
+# 3. 拉取新镜像并重建同名容器（仅 create，交由 systemd 启动）
+podman pull ghcr.io/bupt-backup-lab/3x-ui:mainuse
+podman rm <容器名>
+podman create --name <容器名> <原网络/端口/挂载/环境变量参数> ghcr.io/bupt-backup-lab/3x-ui:mainuse
+
+# 注：若 ExecStart= 写死的是旧容器哈希 ID 而非容器名，需重新生成服务文件并重载：
+# podman generate systemd --name <容器名> --files
+# mv container-<容器名>.service /etc/systemd/system/<service-name>
+# systemctl daemon-reload
+
+# 4. 启动服务
+systemctl start <service-name>
+systemctl status <service-name>
+```
+
+### 4. 场景 C：未用 systemd，纯 `podman compose` 或 `podman run`
+
+- **`podman compose`**：将 `compose.yml` 中的 `image:` 改为 `ghcr.io/bupt-backup-lab/3x-ui:mainuse`，备份 `x-ui.db` 后执行 `podman compose pull && podman compose up -d`。
+- **手动 `podman run`**：备份 `x-ui.db` → `podman pull ghcr.io/bupt-backup-lab/3x-ui:mainuse` → `podman stop <容器名> && podman rm <容器名>` → 用原参数与新镜像重新 `podman run -d ...`。
+
+### 5. 升级后检查与清理
+
+```bash
+# 查看面板日志与内存占用（若限制了 -m 256m，建议确认内存余量）
+podman logs --tail 50 <容器名>
+podman stats --no-stream <容器名>
+
+# 如部署了 xui-monitor，确认其已自动重连面板
+systemctl status xui-monitor.service
+journalctl -u xui-monitor.service -n 20 --no-pager
+
+# 确认面板版本、入站与订阅一切正常后，清理旧镜像
+podman image prune -f
+```
+

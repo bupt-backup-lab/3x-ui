@@ -154,6 +154,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/client", s.requireAuth(s.handleClientDetail))
 	mux.HandleFunc("/api/client/speed", s.requireAuth(s.handleClientSpeed))
 	mux.HandleFunc("/api/client/domains", s.requireAuth(s.handleClientDomains))
+	mux.HandleFunc("/api/client/domain/stats", s.requireAuth(s.handleClientDomainStats))
+	mux.HandleFunc("/api/vps-quota", s.requireAuth(s.handleVPSQuota))
 	mux.HandleFunc("/api/search", s.requireAuth(s.handleGlobalSearch))
 	mux.HandleFunc("/api/quota/config", s.requireAuth(s.handleQuotaConfig))
 	mux.HandleFunc("/api/quota/settings", s.requireAuth(s.handleQuotaSettings))
@@ -420,9 +422,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	date := strings.TrimSpace(r.URL.Query().Get("date"))
-	days := 30
+	days := 0
 	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
 			days = n
 		}
 	}
@@ -520,6 +522,62 @@ func (s *Server) handleClientDomains(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data, err := s.store.GetClientDomains(email, date, query, outbound, tag, hideIP, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleClientDomainStats(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	email := strings.TrimSpace(r.URL.Query().Get("email"))
+	domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+	if email == "" || domain == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "email and domain are required"})
+		return
+	}
+	data, err := s.store.GetClientDomainStats(email, domain)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleVPSQuota(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		data, err := s.store.GetVPSCycleStatus(time.Now())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, data)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled          *bool   `json:"enabled"`
+		TotalBytes       *int64  `json:"totalBytes"`
+		ResetDay         *int    `json:"resetDay"`
+		ResetTZ          *string `json:"resetTz"`
+		TrafficDirection *string `json:"trafficDirection"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.store.SetVPSQuotaConfig(req.Enabled, req.TotalBytes, req.ResetDay, req.ResetTZ, req.TrafficDirection); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	data, err := s.store.GetVPSCycleStatus(time.Now())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

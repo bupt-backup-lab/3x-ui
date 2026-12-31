@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -85,8 +86,12 @@ type OverviewResponse struct {
 	ServerNow                int64                 `json:"serverNow"`
 	TodayUp                  int64                 `json:"todayUp"`
 	TodayDown                int64                 `json:"todayDown"`
+	TodayBilledUp            int64                 `json:"todayBilledUp"`
+	TodayBilledDown          int64                 `json:"todayBilledDown"`
 	TotalUp                  int64                 `json:"totalUp"`
 	TotalDown                int64                 `json:"totalDown"`
+	TotalBilledUp            int64                 `json:"totalBilledUp"`
+	TotalBilledDown          int64                 `json:"totalBilledDown"`
 	CycleInjectedUp          int64                 `json:"cycleInjectedUp"`
 	CycleInjectedDown        int64                 `json:"cycleInjectedDown"`
 	TotalInjectedUp          int64                 `json:"totalInjectedUp"`
@@ -107,6 +112,7 @@ type OverviewResponse struct {
 	AvailableDates           []string              `json:"availableDates"`
 	AvailableGroups          []string              `json:"availableGroups"`
 	DailySeries              []DailyTrafficRow     `json:"dailySeries"`
+	VPSCycle                 *VPSCycleStatus       `json:"vpsCycle,omitempty"`
 	ServerStatus             *ServerStatus         `json:"serverStatus,omitempty"`
 	Clients                  []ClientOverviewEntry `json:"clients"`
 }
@@ -180,6 +186,8 @@ type DailyTrafficRow struct {
 	Date        string  `json:"date"`
 	Up          int64   `json:"up"`
 	Down        int64   `json:"down"`
+	BilledUp    int64   `json:"billedUp"`
+	BilledDown  int64   `json:"billedDown"`
 	PeakUpBps   float64 `json:"peakUpBps,omitempty"`
 	PeakDownBps float64 `json:"peakDownBps,omitempty"`
 }
@@ -270,6 +278,27 @@ type DomainListResponse struct {
 	TotalHits int64            `json:"totalHits"`
 	TagCounts map[string]int64 `json:"tagCounts,omitempty"`
 	Domains   []DomainStatRow  `json:"domains"`
+}
+
+type DomainDailyDetailRow struct {
+	Date      string    `json:"date"`
+	Hits      int64     `json:"hits"`
+	FirstSeen int64     `json:"firstSeen"`
+	LastSeen  int64     `json:"lastSeen"`
+	Hours     [24]int64 `json:"hours"`
+}
+
+type DomainDetailStatsResponse struct {
+	Email         string                 `json:"email"`
+	Domain        string                 `json:"domain"`
+	TotalHits     int64                  `json:"totalHits"`
+	ActiveDays    int                    `json:"activeDays"`
+	FirstSeen     int64                  `json:"firstSeen"`
+	LastSeen      int64                  `json:"lastSeen"`
+	HasHourlyData bool                   `json:"hasHourlyData"`
+	HourlyTotals  [24]int64              `json:"hourlyTotals"`
+	WeekdayHourly [7][24]int64           `json:"weekdayHourly"` // 0=Mon .. 6=Sun
+	Daily         []DomainDailyDetailRow `json:"daily"`
 }
 
 type GlobalSearchIPMatch struct {
@@ -496,6 +525,7 @@ func (s *Store) migrate() error {
 		`ALTER TABLE client_totals ADD COLUMN sub_id TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE client_totals ADD COLUMN reset_count INTEGER NOT NULL DEFAULT 0;`,
 		`ALTER TABLE daily_domain_stats ADD COLUMN proto TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE daily_domain_stats ADD COLUMN hour_hits TEXT NOT NULL DEFAULT '';`,
 	} {
 		if _, err := s.db.Exec(alter); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return fmt.Errorf("alter table: %w", err)
@@ -1387,6 +1417,45 @@ func (s *Store) UpsertClientIPs(now time.Time, observed map[string][]ClientIPEnt
 	return nil
 }
 
+func parseHourHits(raw string) [24]int64 {
+	var out [24]int64
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, ":")
+		if !ok {
+			continue
+		}
+		hr, err1 := strconv.Atoi(strings.TrimSpace(k))
+		cnt, err2 := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err1 == nil && err2 == nil && hr >= 0 && hr < 24 && cnt > 0 {
+			out[hr] += cnt
+		}
+	}
+	return out
+}
+
+func formatHourHits(h [24]int64) string {
+	var b strings.Builder
+	for hr := 0; hr < 24; hr++ {
+		if h[hr] <= 0 {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(hr))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(h[hr], 10))
+	}
+	return b.String()
+}
+
 // RecordDomainHits aggregates parsed access log hits in memory and upserts them in one transaction.
 func (s *Store) RecordDomainHits(hits []DomainHit) error {
 	if len(hits) == 0 {
@@ -1403,16 +1472,25 @@ func (s *Store) RecordDomainHits(hits []DomainHit) error {
 		hits      int64
 		firstSeen int64
 		lastSeen  int64
+		hours     [24]int64
 	}
 	grouped := make(map[aggKey]*aggVal)
 	for _, h := range hits {
 		k := aggKey{date: h.Date, email: h.Email, domain: h.Domain, outbound: h.Outbound}
+		hr := time.Unix(h.UnixSec, 0).In(s.loc).Hour()
 		v, ok := grouped[k]
 		if !ok {
-			grouped[k] = &aggVal{proto: h.Proto, hits: 1, firstSeen: h.UnixSec, lastSeen: h.UnixSec}
+			av := &aggVal{proto: h.Proto, hits: 1, firstSeen: h.UnixSec, lastSeen: h.UnixSec}
+			if hr >= 0 && hr < 24 {
+				av.hours[hr] = 1
+			}
+			grouped[k] = av
 			continue
 		}
 		v.hits++
+		if hr >= 0 && hr < 24 {
+			v.hours[hr]++
+		}
 		if h.Proto == "udp" || (v.proto == "" && h.Proto != "") {
 			v.proto = h.Proto
 		}
@@ -1430,20 +1508,35 @@ func (s *Store) RecordDomainHits(hits []DomainHit) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(`INSERT INTO daily_domain_stats (date, email, domain, outbound, proto, hits, first_seen, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	stmtSelectHours, err := tx.Prepare(`SELECT hour_hits FROM daily_domain_stats WHERE date = ? AND email = ? AND domain = ? AND outbound = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmtSelectHours.Close()
+
+	stmt, err := tx.Prepare(`INSERT INTO daily_domain_stats (date, email, domain, outbound, proto, hits, first_seen, last_seen, hour_hits)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(date, email, domain, outbound) DO UPDATE SET
 			proto = CASE WHEN daily_domain_stats.proto = 'udp' OR excluded.proto = 'udp' THEN 'udp' ELSE COALESCE(NULLIF(daily_domain_stats.proto, ''), excluded.proto) END,
 			hits = hits + excluded.hits,
 			first_seen = MIN(first_seen, excluded.first_seen),
-			last_seen = MAX(last_seen, excluded.last_seen)`)
+			last_seen = MAX(last_seen, excluded.last_seen),
+			hour_hits = excluded.hour_hits`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
 	for k, v := range grouped {
-		if _, err := stmt.Exec(k.date, k.email, k.domain, k.outbound, v.proto, v.hits, v.firstSeen, v.lastSeen); err != nil {
+		merged := v.hours
+		var existingRaw string
+		if err := stmtSelectHours.QueryRow(k.date, k.email, k.domain, k.outbound).Scan(&existingRaw); err == nil && existingRaw != "" {
+			prev := parseHourHits(existingRaw)
+			for hr := 0; hr < 24; hr++ {
+				merged[hr] += prev[hr]
+			}
+		}
+		if _, err := stmt.Exec(k.date, k.email, k.domain, k.outbound, v.proto, v.hits, v.firstSeen, v.lastSeen, formatHourHits(merged)); err != nil {
 			return err
 		}
 	}
@@ -1590,7 +1683,8 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 	if date == "" {
 		date = now.Format("2006-01-02")
 	}
-	if trendDays <= 0 || trendDays > 90 {
+	// trendDays == 0 means full history; negative defaults to 30.
+	if trendDays < 0 {
 		trendDays = 30
 	}
 
@@ -1731,6 +1825,8 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		}
 		out.TodayUp += item.TodayUp
 		out.TodayDown += item.TodayDown
+		out.TodayBilledUp += item.TodayBilledUp
+		out.TodayBilledDown += item.TodayBilledDown
 		out.TotalUp += item.TotalUp
 		out.TotalDown += item.TotalDown
 		out.CycleInjectedUp += item.CycleInjectedUp
@@ -1742,9 +1838,14 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	out.TotalBilledUp = out.TotalUp + out.TotalInjectedUp
+	out.TotalBilledDown = out.TotalDown + out.TotalInjectedDown
+	if vpsCycle, vErr := s.GetVPSCycleStatus(now); vErr == nil {
+		out.VPSCycle = vpsCycle
+	}
 	sort.Strings(out.AvailableGroups)
 
-	dateRows, err := s.db.Query(`SELECT DISTINCT date FROM daily_traffic ORDER BY date DESC LIMIT 90`)
+	dateRows, err := s.db.Query(`SELECT DISTINCT date FROM daily_traffic ORDER BY date DESC`)
 	if err == nil {
 		defer dateRows.Close()
 		seenToday := false
@@ -1762,13 +1863,18 @@ func (s *Store) GetOverview(date string, trendDays int) (*OverviewResponse, erro
 		}
 	}
 
-	seriesRows, err := s.db.Query(`SELECT date, SUM(up), SUM(down) FROM daily_traffic GROUP BY date ORDER BY date DESC LIMIT ?`, trendDays)
+	var seriesRows *sql.Rows
+	if trendDays == 0 {
+		seriesRows, err = s.db.Query(`SELECT date, SUM(up), SUM(down), SUM(MAX(billed_up, up)), SUM(MAX(billed_down, down)) FROM daily_traffic GROUP BY date ORDER BY date DESC`)
+	} else {
+		seriesRows, err = s.db.Query(`SELECT date, SUM(up), SUM(down), SUM(MAX(billed_up, up)), SUM(MAX(billed_down, down)) FROM daily_traffic GROUP BY date ORDER BY date DESC LIMIT ?`, trendDays)
+	}
 	if err == nil {
 		defer seriesRows.Close()
 		var desc []DailyTrafficRow
 		for seriesRows.Next() {
 			var r DailyTrafficRow
-			if seriesRows.Scan(&r.Date, &r.Up, &r.Down) == nil {
+			if seriesRows.Scan(&r.Date, &r.Up, &r.Down, &r.BilledUp, &r.BilledDown) == nil {
 				desc = append(desc, r)
 			}
 		}
@@ -1939,13 +2045,13 @@ func (s *Store) GetClientDetail(email string, bucketSeconds ...int) (*ClientDeta
 	detail.Online = s.onlineSet[email]
 	s.mu.RUnlock()
 
-	dRows, err := s.db.Query(`SELECT date, up, down FROM daily_traffic WHERE email = ? ORDER BY date DESC LIMIT 365`, email)
+	dRows, err := s.db.Query(`SELECT date, up, down, MAX(billed_up, up), MAX(billed_down, down) FROM daily_traffic WHERE email = ? ORDER BY date DESC`, email)
 	if err != nil {
 		return nil, err
 	}
 	for dRows.Next() {
 		var row DailyTrafficRow
-		if err := dRows.Scan(&row.Date, &row.Up, &row.Down); err != nil {
+		if err := dRows.Scan(&row.Date, &row.Up, &row.Down, &row.BilledUp, &row.BilledDown); err != nil {
 			_ = dRows.Close()
 			return nil, err
 		}
@@ -2186,11 +2292,21 @@ func (s *Store) GetClientDomains(email, date, query, outbound, tag string, hideI
 			continue
 		}
 		row.Tags = ClassifyDomainTags(row.Domain, row.Outbound, row.Proto)
-		for _, t := range row.Tags {
-			out.TagCounts[t] += row.Hits
+		if len(row.Tags) == 0 {
+			out.TagCounts["unclassified"] += row.Hits
+		} else {
+			for _, t := range row.Tags {
+				out.TagCounts[t] += row.Hits
+			}
 		}
-		if tag != "" && !hasTag(row.Tags, tag) {
-			continue
+		if tag != "" {
+			if tag == "unclassified" {
+				if len(row.Tags) != 0 {
+					continue
+				}
+			} else if !hasTag(row.Tags, tag) {
+				continue
+			}
 		}
 		out.Total++
 		out.TotalHits += row.Hits
@@ -2199,6 +2315,90 @@ func (s *Store) GetClientDomains(email, date, query, outbound, tag string, hideI
 		}
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) GetClientDomainStats(email, domain string) (*DomainDetailStatsResponse, error) {
+	out := &DomainDetailStatsResponse{
+		Email:  email,
+		Domain: domain,
+		Daily:  []DomainDailyDetailRow{},
+	}
+	rows, err := s.db.Query(`SELECT date, hits, first_seen, last_seen, hour_hits
+		FROM daily_domain_stats
+		WHERE email = ? AND domain = ?
+		ORDER BY date ASC`, email, domain)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	byDate := make(map[string]*DomainDailyDetailRow)
+	var dates []string
+	for rows.Next() {
+		var dt, hourRaw string
+		var hits, firstSeen, lastSeen int64
+		if err := rows.Scan(&dt, &hits, &firstSeen, &lastSeen, &hourRaw); err != nil {
+			return nil, err
+		}
+		hrs := parseHourHits(hourRaw)
+		if strings.TrimSpace(hourRaw) != "" {
+			out.HasHourlyData = true
+		}
+		item, ok := byDate[dt]
+		if !ok {
+			item = &DomainDailyDetailRow{
+				Date:      dt,
+				Hits:      hits,
+				FirstSeen: firstSeen,
+				LastSeen:  lastSeen,
+				Hours:     hrs,
+			}
+			byDate[dt] = item
+			dates = append(dates, dt)
+		} else {
+			item.Hits += hits
+			if firstSeen > 0 && (item.FirstSeen == 0 || firstSeen < item.FirstSeen) {
+				item.FirstSeen = firstSeen
+			}
+			if lastSeen > item.LastSeen {
+				item.LastSeen = lastSeen
+			}
+			for hr := 0; hr < 24; hr++ {
+				item.Hours[hr] += hrs[hr]
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sort.Strings(dates)
+	for _, dt := range dates {
+		item := byDate[dt]
+		out.Daily = append(out.Daily, *item)
+		out.TotalHits += item.Hits
+		out.ActiveDays++
+		if item.FirstSeen > 0 && (out.FirstSeen == 0 || item.FirstSeen < out.FirstSeen) {
+			out.FirstSeen = item.FirstSeen
+		}
+		if item.LastSeen > out.LastSeen {
+			out.LastSeen = item.LastSeen
+		}
+		// Compute weekday index: 0=Mon .. 6=Sun
+		wdIdx := -1
+		if parsed, err := time.ParseInLocation("2006-01-02", dt, s.loc); err == nil {
+			wdIdx = (int(parsed.Weekday()) + 6) % 7
+		}
+		for hr := 0; hr < 24; hr++ {
+			if item.Hours[hr] > 0 {
+				out.HourlyTotals[hr] += item.Hours[hr]
+				if wdIdx >= 0 && wdIdx < 7 {
+					out.WeekdayHourly[wdIdx][hr] += item.Hours[hr]
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) SearchGlobal(query string, limit int) (*GlobalSearchResponse, error) {

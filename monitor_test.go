@@ -1469,3 +1469,190 @@ func TestPublicSubInfoRateLimit(t *testing.T) {
 		t.Fatalf("expected 429 on 13th scan request from same IP, got %d", wb.Code)
 	}
 }
+
+
+func TestVPSCycleBoundsAndCalculation(t *testing.T) {
+	store := openTestStore(t) // store.loc is UTC+8
+
+	// Verify cycle bounds for resetDay=22 in UTC+0 when now is 2026-12-25 12:00 UTC+8 (04:00 UTC).
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, store.loc)
+	start, end := calcVPSCycleBounds(now, 22, time.UTC)
+	if start.UTC().Format("2006-01-02 15:04") != "2026-12-22 00:00" {
+		t.Fatalf("unexpected cycle start: %s", start.UTC())
+	}
+	if end.UTC().Format("2006-01-02 15:04") != "2027-01-22 00:00" {
+		t.Fatalf("unexpected cycle end: %s", end.UTC())
+	}
+
+	// Verify month-end clamping (resetDay=31 in Feb 2026 -> Feb 28).
+	febNow := time.Date(2026, 2, 15, 10, 0, 0, 0, time.UTC)
+	fStart, fEnd := calcVPSCycleBounds(febNow, 31, time.UTC)
+	if fStart.UTC().Format("2006-01-02") != "2026-01-31" || fEnd.UTC().Format("2006-01-02") != "2026-02-28" {
+		t.Fatalf("unexpected Feb clamp bounds: %s .. %s", fStart.UTC(), fEnd.UTC())
+	}
+
+	// Configure VPS quota: 100 GiB, reset day 22 UTC+0, both directions.
+	enabled := true
+	totalBytes := int64(100) << 30
+	resetDay := 22
+	resetTZ := "UTC"
+	dir := "both"
+	if err := store.SetVPSQuotaConfig(&enabled, &totalBytes, &resetDay, &resetTZ, &dir); err != nil {
+		t.Fatalf("SetVPSQuotaConfig: %v", err)
+	}
+
+	// Boundary day (2026-12-22 UTC+8):
+	// 06:00 CST (before 08:00 CST / 00:00 UTC reset): 1 GiB up, 2 GiB down -> should NOT count in new cycle.
+	// 10:00 CST (after 08:00 CST / 00:00 UTC reset): 3 GiB up, 4 GiB down -> SHOULD count in new cycle.
+	// 2026-12-23 CST: 5 GiB up, 10 GiB down -> SHOULD count in new cycle.
+	beforeResetTS := time.Date(2026, 12, 22, 6, 0, 0, 0, store.loc).Unix()
+	afterResetTS := time.Date(2026, 12, 22, 10, 0, 0, 0, store.loc).Unix()
+	_, _ = store.db.Exec(`INSERT INTO speed_buckets (bucket_ts, email, up_bytes, down_bytes) VALUES (?, 'alice', ?, ?)`,
+		beforeResetTS, int64(1)<<30, int64(2)<<30)
+	_, _ = store.db.Exec(`INSERT INTO speed_buckets (bucket_ts, email, up_bytes, down_bytes) VALUES (?, 'alice', ?, ?)`,
+		afterResetTS, int64(3)<<30, int64(4)<<30)
+	_, _ = store.db.Exec(`INSERT INTO daily_traffic (date, email, up, down, billed_up, billed_down, updated_at) VALUES ('2026-12-22', 'alice', ?, ?, ?, ?, ?)`,
+		int64(4)<<30, int64(6)<<30, int64(8)<<30, int64(12)<<30, afterResetTS)
+	_, _ = store.db.Exec(`INSERT INTO daily_traffic (date, email, up, down, billed_up, billed_down, updated_at) VALUES ('2026-12-23', 'alice', ?, ?, ?, ?, ?)`,
+		int64(5)<<30, int64(10)<<30, int64(5)<<30, int64(10)<<30, now.Unix())
+
+	st, err := store.GetVPSCycleStatus(now)
+	if err != nil {
+		t.Fatalf("GetVPSCycleStatus: %v", err)
+	}
+	if st.PrecisionMode != "exact" {
+		t.Fatalf("expected precisionMode=exact, got %q", st.PrecisionMode)
+	}
+	wantUp := int64(3+5) << 30
+	wantDown := int64(4+10) << 30
+	if st.UsedUp != wantUp || st.UsedDown != wantDown || st.UsedBytes != wantUp+wantDown {
+		t.Fatalf("unexpected cycle usage: up=%d down=%d used=%d (want up=%d down=%d)",
+			st.UsedUp, st.UsedDown, st.UsedBytes, wantUp, wantDown)
+	}
+	if st.RemainingBytes != totalBytes-(wantUp+wantDown) {
+		t.Fatalf("unexpected remaining: %d", st.RemainingBytes)
+	}
+	if st.EstDaysLeft <= 0 {
+		t.Fatalf("expected positive EstDaysLeft, got %v", st.EstDaysLeft)
+	}
+}
+
+func TestFullHistoryDailyTrendAndBilledTraffic(t *testing.T) {
+	store := openTestStore(t)
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, store.loc)
+
+	// Insert 120 days of daily_traffic with billed > real to verify days=0 returns all >90 days and billed totals.
+	for i := 0; i < 120; i++ {
+		dt := now.AddDate(0, 0, -i).Format("2006-01-02")
+		_, err := store.db.Exec(`INSERT INTO daily_traffic (date, email, up, down, billed_up, billed_down, updated_at)
+			VALUES (?, 'alice', 1000, 2000, 1500, 4000, ?)`, dt, now.Unix())
+		if err != nil {
+			t.Fatalf("insert day %s: %v", dt, err)
+		}
+	}
+	_, _ = store.db.Exec(`INSERT INTO client_totals (email, total_up, total_down, updated_at) VALUES ('alice', 120000, 240000, ?)`, now.Unix())
+
+	ov, err := store.GetOverview("2026-12-31", 0)
+	if err != nil {
+		t.Fatalf("GetOverview: %v", err)
+	}
+	if len(ov.DailySeries) != 120 {
+		t.Fatalf("expected 120 days in full history DailySeries, got %d", len(ov.DailySeries))
+	}
+	if len(ov.AvailableDates) != 120 {
+		t.Fatalf("expected 120 availableDates, got %d", len(ov.AvailableDates))
+	}
+	last := ov.DailySeries[len(ov.DailySeries)-1]
+	if last.Up != 1000 || last.Down != 2000 || last.BilledUp != 1500 || last.BilledDown != 4000 {
+		t.Fatalf("unexpected DailySeries billed fields: %+v", last)
+	}
+	if ov.TodayBilledUp != 1500 || ov.TodayBilledDown != 4000 {
+		t.Fatalf("unexpected TodayBilled: up=%d down=%d", ov.TodayBilledUp, ov.TodayBilledDown)
+	}
+
+	detail, err := store.GetClientDetail("alice", 60)
+	if err != nil {
+		t.Fatalf("GetClientDetail: %v", err)
+	}
+	if len(detail.Daily) != 120 || detail.Daily[0].BilledUp != 1500 || detail.Daily[0].BilledDown != 4000 {
+		t.Fatalf("unexpected client detail daily billed: len=%d first=%+v", len(detail.Daily), detail.Daily[0])
+	}
+}
+
+func TestDomainUnclassifiedTagAndHourlyHeatmap(t *testing.T) {
+	store := openTestStore(t)
+	ts1 := time.Date(2026, 12, 30, 9, 15, 0, 0, store.loc).Unix()
+	ts2 := time.Date(2026, 12, 30, 21, 30, 0, 0, store.loc).Unix()
+	ts3 := time.Date(2026, 12, 31, 21, 45, 0, 0, store.loc).Unix()
+
+	hits1 := []DomainHit{
+		{Date: "2026-12-30", Email: "alice", Domain: "my-custom-site.example", Outbound: "direct", Proto: "tcp", UnixSec: ts1},
+		{Date: "2026-12-30", Email: "alice", Domain: "my-custom-site.example", Outbound: "direct", Proto: "tcp", UnixSec: ts2},
+		{Date: "2026-12-30", Email: "alice", Domain: "www.youtube.com", Outbound: "direct", Proto: "tcp", UnixSec: ts2},
+	}
+	if err := store.RecordDomainHits(hits1); err != nil {
+		t.Fatalf("RecordDomainHits 1: %v", err)
+	}
+	hits2 := []DomainHit{
+		{Date: "2026-12-30", Email: "alice", Domain: "my-custom-site.example", Outbound: "direct", Proto: "tcp", UnixSec: ts2 + 60},
+		{Date: "2026-12-31", Email: "alice", Domain: "my-custom-site.example", Outbound: "direct", Proto: "tcp", UnixSec: ts3},
+	}
+	if err := store.RecordDomainHits(hits2); err != nil {
+		t.Fatalf("RecordDomainHits 2: %v", err)
+	}
+
+	// Verify unclassified tag count and filter.
+	allList, err := store.GetClientDomains("alice", "all", "", "", "", false, 100)
+	if err != nil {
+		t.Fatalf("GetClientDomains all: %v", err)
+	}
+	if allList.TagCounts["unclassified"] != 4 {
+		t.Fatalf("expected unclassified tag count=4, got %d (%+v)", allList.TagCounts["unclassified"], allList.TagCounts)
+	}
+	unList, err := store.GetClientDomains("alice", "all", "", "", "unclassified", false, 100)
+	if err != nil {
+		t.Fatalf("GetClientDomains unclassified: %v", err)
+	}
+	if len(unList.Domains) != 1 || unList.Domains[0].Domain != "my-custom-site.example" {
+		t.Fatalf("expected only unclassified domain, got %+v", unList.Domains)
+	}
+
+	// Verify single-domain heatmap stats.
+	stats, err := store.GetClientDomainStats("alice", "my-custom-site.example")
+	if err != nil {
+		t.Fatalf("GetClientDomainStats: %v", err)
+	}
+	if !stats.HasHourlyData || stats.TotalHits != 4 || stats.ActiveDays != 2 {
+		t.Fatalf("unexpected domain stats summary: %+v", stats)
+	}
+	if stats.HourlyTotals[9] != 1 || stats.HourlyTotals[21] != 3 {
+		t.Fatalf("unexpected hourly totals: h9=%d h21=%d", stats.HourlyTotals[9], stats.HourlyTotals[21])
+	}
+
+	// Verify HTTP endpoints /api/vps-quota and /api/client/domain/stats.
+	cfg := &Config{BasePath: "", BucketSeconds: 60, Location: store.loc}
+	handler := NewServer(cfg, store).Handler()
+
+	reqBody := bytes.NewBufferString(`{"enabled":true,"totalBytes":536870912000,"resetDay":22,"resetTz":"UTC","trafficDirection":"both"}`)
+	postReq := httptest.NewRequest(http.MethodPost, "/api/vps-quota", reqBody)
+	postW := httptest.NewRecorder()
+	handler.ServeHTTP(postW, postReq)
+	if postW.Code != http.StatusOK {
+		t.Fatalf("POST /api/vps-quota failed: %d %s", postW.Code, postW.Body.String())
+	}
+	var vpsResp VPSCycleStatus
+	if err := json.Unmarshal(postW.Body.Bytes(), &vpsResp); err != nil || !vpsResp.Config.Enabled || vpsResp.Config.ResetDay != 22 {
+		t.Fatalf("unexpected /api/vps-quota response: %+v err=%v", vpsResp, err)
+	}
+
+	domReq := httptest.NewRequest(http.MethodGet, "/api/client/domain/stats?email=alice&domain=my-custom-site.example", nil)
+	domW := httptest.NewRecorder()
+	handler.ServeHTTP(domW, domReq)
+	if domW.Code != http.StatusOK {
+		t.Fatalf("GET /api/client/domain/stats failed: %d %s", domW.Code, domW.Body.String())
+	}
+	var domResp DomainDetailStatsResponse
+	if err := json.Unmarshal(domW.Body.Bytes(), &domResp); err != nil || domResp.TotalHits != 4 {
+		t.Fatalf("unexpected /api/client/domain/stats response: %+v err=%v", domResp, err)
+	}
+}

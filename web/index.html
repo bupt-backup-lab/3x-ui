@@ -156,8 +156,92 @@
     .panel-body { padding: 12px 15px; }
 
     /* Daily trend chart */
-    .trend-wrap { position: relative; width: 100%; height: 150px; }
-    .trend-wrap canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+    .trend-controls {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 10px;
+    }
+    .trend-date-inputs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+    .trend-date-inputs input[type="date"] { padding: 3px 7px; font-size: 12px; }
+    .trend-summary {
+      display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+      padding: 8px 12px; margin-bottom: 10px; border-radius: 9px;
+      background: var(--card-2); border: 1px solid var(--border); font-size: 12.5px;
+    }
+    .trend-summary-item { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .trend-legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+    .trend-wrap { position: relative; width: 100%; height: 200px; }
+    .trend-wrap canvas { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+    .trend-wrap canvas.dragging { cursor: grabbing; }
+    .trend-zoom-wrap { position: relative; width: 100%; height: 38px; margin-top: 8px; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); background: var(--card-2); }
+    .trend-zoom-wrap canvas { width: 100%; height: 100%; display: block; cursor: ew-resize; user-select: none; }
+
+    /* VPS Cycle Panel */
+    .vps-cycle-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px; margin-top: 10px;
+    }
+    .vps-metric {
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 9px;
+      padding: 9px 11px;
+    }
+    .vps-metric-label { font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+    .vps-metric-val { font-size: 16px; font-weight: 700; font-family: var(--mono); }
+    .vps-metric-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    .vps-forecast {
+      margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 12.5px;
+      border: 1px solid var(--border); background: var(--card-2);
+    }
+    .vps-forecast.ok { border-color: rgba(52,211,153,.35); background: rgba(52,211,153,.08); }
+    .vps-forecast.warn { border-color: rgba(251,191,36,.45); background: rgba(251,191,36,.1); }
+    .vps-forecast.err { border-color: rgba(248,113,113,.45); background: rgba(248,113,113,.1); }
+    .vps-form {
+      margin-top: 10px; padding: 12px; border-radius: 10px;
+      border: 1px dashed var(--border); background: var(--card-2);
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;
+    }
+    .vps-form-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    .vps-form-field label { color: var(--muted); font-size: 11.5px; }
+
+    /* Domain Heatmap */
+    .dom-heatmap-box {
+      margin-top: 8px; padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--border); background: var(--bg);
+      font-size: 12px;
+    }
+    .dom-hm-summary {
+      display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px;
+      padding-bottom: 8px; border-bottom: 1px solid var(--border);
+    }
+    .dom-hm-title { font-size: 11.5px; color: var(--muted); margin: 8px 0 5px; font-weight: 600; }
+    .dom-hm-24 {
+      display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px;
+      align-items: end; height: 42px;
+    }
+    .dom-hm-24-bar {
+      background: var(--accent); border-radius: 2px 2px 0 0; min-height: 2px; opacity: .25;
+      transition: opacity .12s;
+    }
+    .dom-hm-24-bar:hover { opacity: 1 !important; }
+    .dom-hm-24-labels {
+      display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px;
+      font-size: 9.5px; color: var(--muted); text-align: center; margin-top: 2px; font-family: var(--mono);
+    }
+    .dom-hm-grid {
+      display: grid; grid-template-columns: 28px repeat(24, minmax(0, 1fr)); gap: 2px;
+      align-items: center;
+    }
+    .dom-hm-daylbl { font-size: 10px; color: var(--muted); font-family: var(--mono); }
+    .dom-hm-cell {
+      aspect-ratio: 1 / 1; min-height: 11px; border-radius: 2px;
+      background: var(--card-2); border: 1px solid rgba(148,163,184,.08);
+    }
+    .dom-hm-cal {
+      display: flex; flex-wrap: wrap; gap: 3px; align-items: center;
+    }
+    .dom-hm-cal-cell {
+      width: 13px; height: 13px; border-radius: 3px;
+      background: var(--card-2); border: 1px solid rgba(148,163,184,.1);
+    }
 
     /* Global Search */
     .search-results {
@@ -687,21 +771,47 @@
 
     <div class="cards" id="kpiCards"></div>
     <div class="active-ip-panel" id="activeIpPanel" style="display:none"></div>
+    <div class="panel" id="vpsCyclePanel"></div>
 
-    <!-- 14-30d Daily Trend -->
+    <!-- Full-history Daily Trend with Zoom & Dual Series -->
     <div class="panel">
       <div class="panel-head">
         <div class="panel-title">
           <span>全站每日流量趋势</span>
-          <span class="muted" style="font-size:12px;font-weight:400" id="trendRangeLabel">点击柱状图可切换对应日期</span>
+          <span class="muted" style="font-size:12px;font-weight:400" id="trendRangeLabel">滚轮缩放 / 拖拽平移 / 点击切换日期</span>
         </div>
-        <div class="pill-group">
+        <div class="pill-group" id="trendPresetPills">
           <button class="pill" data-trend="14">近 14 天</button>
           <button class="pill active" data-trend="30">近 30 天</button>
+          <button class="pill" data-trend="90">近 90 天</button>
+          <button class="pill" data-trend="month">本月</button>
+          <button class="pill" data-trend="cycle" id="trendCycleBtn" style="display:none">本周期</button>
+          <button class="pill" data-trend="all">全部历史</button>
         </div>
       </div>
       <div class="panel-body">
+        <div class="trend-controls">
+          <div class="trend-date-inputs">
+            <span class="muted">自定义范围:</span>
+            <input type="date" id="trendStartInput">
+            <span class="muted">~</span>
+            <input type="date" id="trendEndInput">
+            <button class="sm" id="trendApplyDateBtn">应用</button>
+          </div>
+          <div class="pill-group">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer">
+              <input type="checkbox" id="trendToggleReal" checked>
+              <span class="trend-legend-dot" style="background:var(--accent)"></span> 实际使用 (↑/↓)
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer;margin-left:8px">
+              <input type="checkbox" id="trendToggleBilled" checked>
+              <span class="trend-legend-dot" style="background:var(--amber)"></span> 倍率折算
+            </label>
+          </div>
+        </div>
+        <div class="trend-summary" id="trendRangeSummary"></div>
         <div class="trend-wrap"><canvas id="trendCanvas"></canvas></div>
+        <div class="trend-zoom-wrap" title="拖动左右手柄缩放时间范围，拖动高亮区平移"><canvas id="trendZoomCanvas"></canvas></div>
       </div>
     </div>
 
@@ -840,7 +950,13 @@
 
     const state = {
       date: '',
-      trendDays: 30,
+      trendDays: 0,
+      trendPreset: '30', // '14' | '30' | '90' | 'month' | 'cycle' | 'all' | 'custom'
+      trendStartIdx: -1,
+      trendEndIdx: -1,
+      trendShowReal: true,
+      trendShowBilled: true,
+      vpsConfigOpen: false,
       quickFilter: 'all',
       group: '',
       filter: '',
@@ -859,6 +975,7 @@
       domainOutbound: '',
       domainTag: '',
       domainQuery: '',
+      expandedDomain: '',
       theme: 'dark',
       policyTab: 'quota',
       policyPrefillClient: '',
@@ -880,6 +997,9 @@
     let speedDayStartCache = 0;
     let speedDayEndCache = 0;
     let trendBarsCache = [];
+    let trendZoomRect = { padL: 0, plotW: 0, x1: 0, x2: 0 };
+    let trendDragState = null;
+    let domainStatsCache = {};
 
     const TAG_META = {
       ai: { label: 'AI / GPT', cls: 'accent' },
@@ -895,8 +1015,9 @@
       dns: { label: 'DNS', cls: 'muted' },
       blocked: { label: '已拦截', cls: 'err' },
       ip: { label: '纯IP', cls: 'muted' },
+      unclassified: { label: '未分类', cls: 'muted' },
     };
-    const CORE_TAG_ORDER = ['ai', 'google', 'apple', 'microsoft', 'dev', 'telegram', 'social', 'cn', 'mail', 'udp-punch', 'dns', 'blocked', 'ip'];
+    const CORE_TAG_ORDER = ['ai', 'google', 'apple', 'microsoft', 'dev', 'telegram', 'social', 'cn', 'mail', 'udp-punch', 'dns', 'blocked', 'ip', 'unclassified'];
 
     function normalizeIP(ip) {
       return String(ip ?? '').trim().replace(/^\[|\]$/g, '');
@@ -955,7 +1076,7 @@
       document.documentElement.setAttribute('data-theme', state.theme);
       localStorage.setItem('xui_monitor_theme', state.theme);
       $('themeBtn').textContent = state.theme === 'light' ? '🌙 暗色' : '☀ 亮色';
-      if (state.overview) drawTrendChart();
+      if (state.overview) { drawTrendChart(); drawTrendZoomBar(); }
       if (state.drawerEmail && state.drawerTab === 'traffic' && speedPointsCache.length) {
         drawSpeedChart(speedPointsCache);
       }
@@ -1073,11 +1194,14 @@
     async function loadOverview() {
       const qs = new URLSearchParams();
       if (state.date) qs.set('date', state.date);
-      qs.set('days', String(state.trendDays));
+      qs.set('days', '0');
       const data = await apiFetch('./api/overview?' + qs.toString());
       lastOverviewAt = Date.now();
       state.overview = data;
       if (!state.date) state.date = data.date;
+      if (state.trendPreset !== 'custom' || state.trendStartIdx < 0) {
+        applyTrendPreset(state.trendPreset, false);
+      }
       renderAll();
     }
 
@@ -1118,24 +1242,33 @@
 
       // KPI Cards
       const todaySum = (d.todayUp || 0) + (d.todayDown || 0);
+      const todayBilledUp = Math.max(d.todayUp || 0, d.todayBilledUp || 0);
+      const todayBilledDown = Math.max(d.todayDown || 0, d.todayBilledDown || 0);
+      const todayBilledSum = todayBilledUp + todayBilledDown;
+      const todayExtra = Math.max(0, todayBilledSum - todaySum);
       const totalSum = (d.totalUp || 0) + (d.totalDown || 0);
       const cycleInjSum = (d.cycleInjectedUp || 0) + (d.cycleInjectedDown || 0);
       const totalInjSum = (d.totalInjectedUp || 0) + (d.totalInjectedDown || 0);
+      const totalBilledSum = Math.max(totalSum, (d.totalBilledUp || 0) + (d.totalBilledDown || 0), totalSum + totalInjSum);
       const clients = Array.isArray(d.clients) ? d.clients : [];
       const activeIps = Number(d.activeIps || 0);
       const activeIpList = Array.isArray(d.activeIpList) ? d.activeIpList : [];
       $('kpiCards').innerHTML = `
         <div class="card">
-          <div class="card-label"><span>当日总流量</span><span>${esc(d.date)}</span></div>
-          <div class="card-val">${fmtBytes(todaySum)}</div>
-          <div class="card-sub"><span class="up">↑ ${fmtBytes(d.todayUp)}</span> · <span class="down">↓ ${fmtBytes(d.todayDown)}</span></div>
+          <div class="card-label"><span>当日总流量（实际 / 倍率）</span><span>${esc(d.date)}</span></div>
+          <div class="card-val">${fmtBytes(todaySum)}${todayExtra > 0 ? ` <span style="font-size:13px;font-weight:600;color:var(--amber)">/ 倍率 ${fmtBytes(todayBilledSum)}</span>` : ''}</div>
+          <div class="card-sub">
+            <span class="up">↑ ${fmtBytes(d.todayUp)}</span> · <span class="down">↓ ${fmtBytes(d.todayDown)}</span>
+            ${todayExtra > 0 ? ` · <span style="color:var(--amber)">加扣 +${fmtBytes(todayExtra)}</span>` : ` · <span class="muted">倍率 ${fmtBytes(todayBilledSum)}</span>`}
+          </div>
         </div>
         <div class="card">
-          <div class="card-label"><span>累计历史总流量</span><span>${cycleInjSum > 0 || totalInjSum > 0 ? '真实监控账本' : '全期监控'}</span></div>
-          <div class="card-val">${fmtBytes(totalSum)}</div>
+          <div class="card-label"><span>累计历史总流量（实际 / 倍率）</span><span>全期监控</span></div>
+          <div class="card-val">${fmtBytes(totalSum)}${totalInjSum > 0 ? ` <span style="font-size:13px;font-weight:600;color:var(--amber)">/ 倍率 ${fmtBytes(totalBilledSum)}</span>` : ''}</div>
           <div class="card-sub">
             <span class="up">↑ ${fmtBytes(d.totalUp)}</span> · <span class="down">↓ ${fmtBytes(d.totalDown)}</span>
-            ${cycleInjSum > 0 ? ` · <span class="muted">本周期倍率已加 +${fmtBytes(cycleInjSum)}</span>` : ''}
+            ${totalInjSum > 0 ? ` · <span style="color:var(--amber)">历史加扣 +${fmtBytes(totalInjSum)}</span>` : ''}
+            ${cycleInjSum > 0 ? ` · <span class="muted">本周期 +${fmtBytes(cycleInjSum)}</span>` : ''}
           </div>
         </div>
         <div class="card">
@@ -1161,9 +1294,201 @@
         };
       }
       renderActiveIpPanel(activeIpList, d.activeWindowSeconds || 180);
+      renderVpsCyclePanel(d.vpsCycle);
+
+      const cycleBtn = $('trendCycleBtn');
+      if (cycleBtn) {
+        cycleBtn.style.display = (d.vpsCycle && d.vpsCycle.config && d.vpsCycle.config.enabled) ? '' : 'none';
+      }
 
       drawTrendChart();
+      drawTrendZoomBar();
       renderClients();
+    }
+
+    function renderVpsCyclePanel(vps) {
+      const panel = $('vpsCyclePanel');
+      if (!panel) return;
+      const cfg = (vps && vps.config) ? vps.config : { enabled: false, totalBytes: 0, resetDay: 1, resetTz: 'UTC', trafficDirection: 'both' };
+      const dirLabels = { both: '双向 (↑+↓)', down: '仅下载 (↓)', up: '仅上传 (↑)', max: '取较大值 max(↑,↓)' };
+      const dirLabel = dirLabels[cfg.trafficDirection] || dirLabels.both;
+      const totalGB = cfg.totalBytes > 0 ? +(cfg.totalBytes / (1024 ** 3)).toFixed(2) : '';
+
+      const formHtml = state.vpsConfigOpen ? `
+        <form class="vps-form" id="vpsConfigForm">
+          <div class="vps-form-field">
+            <label>启用周期追踪</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;height:30px;cursor:pointer;color:var(--text)">
+              <input type="checkbox" id="vpsCfgEnabled" ${cfg.enabled ? 'checked' : ''}> 开启
+            </label>
+          </div>
+          <div class="vps-form-field">
+            <label>周期流量总量 (GB)</label>
+            <input type="number" id="vpsCfgTotalGB" min="0" step="any" placeholder="如 1000" value="${esc(totalGB)}" style="width:120px">
+          </div>
+          <div class="vps-form-field">
+            <label>每月重置日 (1-31)</label>
+            <input type="number" id="vpsCfgResetDay" min="1" max="31" value="${cfg.resetDay || 1}" style="width:88px">
+          </div>
+          <div class="vps-form-field">
+            <label>重置时区</label>
+            <select id="vpsCfgResetTz">
+              <option value="UTC" ${(cfg.resetTz || 'UTC') === 'UTC' ? 'selected' : ''}>UTC+0 (格林威治)</option>
+              <option value="UTC+8" ${cfg.resetTz === 'UTC+8' ? 'selected' : ''}>UTC+8 (北京时间)</option>
+              <option value="UTC-5" ${cfg.resetTz === 'UTC-5' ? 'selected' : ''}>UTC-5 (美东)</option>
+              <option value="UTC-8" ${cfg.resetTz === 'UTC-8' ? 'selected' : ''}>UTC-8 (美西)</option>
+              <option value="local" ${cfg.resetTz === 'local' ? 'selected' : ''}>服务器本地时区</option>
+            </select>
+          </div>
+          <div class="vps-form-field">
+            <label>计费方向</label>
+            <select id="vpsCfgDir">
+              <option value="both" ${(cfg.trafficDirection || 'both') === 'both' ? 'selected' : ''}>双向 (上传+下载)</option>
+              <option value="down" ${cfg.trafficDirection === 'down' ? 'selected' : ''}>仅下载 / 出站</option>
+              <option value="up" ${cfg.trafficDirection === 'up' ? 'selected' : ''}>仅上传 / 入站</option>
+              <option value="max" ${cfg.trafficDirection === 'max' ? 'selected' : ''}>取上下行较大值</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="submit" class="primary sm">保存设置</button>
+            <button type="button" class="sm ghost" id="vpsCfgCancel">取消</button>
+          </div>
+        </form>
+      ` : '';
+
+      if (!cfg.enabled) {
+        panel.innerHTML = `
+          <div class="panel-head">
+            <div class="panel-title">
+              <span>🖥️ 服务器周期流量监控</span>
+              <span class="muted" style="font-size:12px;font-weight:400">未启用（可设定每月固定重置日如 22 号 UTC+0 及总流量，自动计算剩余与可用天数）</span>
+            </div>
+            <button class="sm primary" id="vpsToggleCfgBtn">${state.vpsConfigOpen ? '收起设置' : '⚙ 配置周期与总量'}</button>
+          </div>
+          ${formHtml ? `<div class="panel-body">${formHtml}</div>` : ''}
+        `;
+      } else {
+        const used = Number(vps.usedBytes || 0);
+        const billed = Number(vps.billedBytes || used);
+        const total = Number(cfg.totalBytes || 0);
+        const remain = Number(vps.remainingBytes || 0);
+        const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
+        const barCls = pct >= 95 ? 'err' : pct >= 80 ? 'warn' : '';
+        const remDays = Number(vps.remainingDays || 0);
+        const remDaysWhole = Math.floor(remDays);
+        const remHours = Math.round((remDays - remDaysWhole) * 24);
+        const cycleRangeText = `${fmtTime(vps.cycleStart).slice(5, 16)} ~ ${fmtTime(vps.cycleEnd).slice(5, 16)}（每月 ${cfg.resetDay} 日 ${esc(cfg.resetTz)} 重置 · ${dirLabel}）`;
+
+        const estDays = Number(vps.estDaysLeft ?? -1);
+        const estDays7d = Number(vps.estDaysLeft7d ?? -1);
+        const use7d = Number(vps.elapsedDays || 0) < 1 && estDays7d >= 0;
+        const showEst = use7d ? estDays7d : estDays;
+        const showAvg = use7d ? Number(vps.recent7dAvgBytes || 0) : Number(vps.dailyAvgBytes || 0);
+
+        let forecastCls = 'ok';
+        let forecastHtml = '';
+        if (total <= 0) {
+          forecastCls = '';
+          forecastHtml = `当前已设置周期重置日，但尚未填写周期总量（GB），暂不计算剩余与可用天数。`;
+        } else if (used >= total) {
+          forecastCls = 'err';
+          forecastHtml = `⚠️ 本周期实际流量已达设定总量（已用 ${fmtBytes(used)} / ${fmtBytes(total)}），距离下次重置还剩 <strong>${remDaysWhole} 天 ${remHours} 小时</strong>。`;
+        } else if (showEst < 0) {
+          forecastCls = 'ok';
+          forecastHtml = `本周期尚无流量消耗，剩余 <strong>${fmtBytes(remain)}</strong>，距离下次重置还有 <strong>${remDaysWhole} 天 ${remHours} 小时</strong>（建议日均 ≤ ${fmtBytes(vps.recommendedDaily)}/天）。`;
+        } else if (vps.canLastCycle) {
+          forecastCls = 'ok';
+          forecastHtml = `✅ 按${use7d ? '近 7 天' : '本周期'}日均 <strong>${fmtBytes(showAvg)}/天</strong>，剩余流量预计可用 <strong>${showEst.toFixed(1)} 天</strong>（可撑过本周期，预计重置时仍余约 <strong>${fmtBytes(Math.max(0, vps.projectedRemain))}</strong>）。`;
+        } else {
+          forecastCls = showEst < remDays * 0.7 ? 'err' : 'warn';
+          const shortDays = Math.max(0.1, remDays - showEst);
+          forecastHtml = `⚠️ 按${use7d ? '近 7 天' : '本周期'}日均 <strong>${fmtBytes(showAvg)}/天</strong>，剩余流量预计仅可用 <strong>${showEst.toFixed(1)} 天</strong>（将比重置日提前约 <strong>${shortDays.toFixed(1)} 天</strong> 耗尽），建议后续日均控制在 <strong>${fmtBytes(vps.recommendedDaily)}/天</strong> 以内。`;
+        }
+
+        panel.innerHTML = `
+          <div class="panel-head">
+            <div class="panel-title">
+              <span>🖥️ 服务器周期流量监控</span>
+              <span class="muted" style="font-size:12px;font-weight:400">${cycleRangeText}</span>
+              ${vps.precisionMode === 'daily' ? '<span class="badge muted" title="边界日分钟级桶已清理，当前按自然日估算">按日估算</span>' : ''}
+            </div>
+            <button class="sm" id="vpsToggleCfgBtn">${state.vpsConfigOpen ? '收起设置' : '⚙ 修改设置'}</button>
+          </div>
+          <div class="panel-body">
+            ${total > 0 ? `
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;margin-bottom:4px">
+                <span class="mono"><strong>${fmtBytes(used)}</strong> <span class="muted">/ ${fmtBytes(total)}</span></span>
+                <span class="mono ${pct >= 95 ? 'err' : pct >= 80 ? 'warn' : 'muted'}"><strong>${pct.toFixed(1)}%</strong> · 距重置 ${remDaysWhole} 天 ${remHours} 小时</span>
+              </div>
+              <div class="quota-bar" style="height:8px"><div class="quota-fill ${barCls}" style="width:${pct.toFixed(2)}%"></div></div>
+            ` : ''}
+            <div class="vps-cycle-grid">
+              <div class="vps-metric">
+                <div class="vps-metric-label">本周期已用实际流量</div>
+                <div class="vps-metric-val">${fmtBytes(used)}</div>
+                <div class="vps-metric-sub"><span class="up">↑ ${fmtBytes(vps.usedUp)}</span> · <span class="down">↓ ${fmtBytes(vps.usedDown)}</span></div>
+              </div>
+              <div class="vps-metric">
+                <div class="vps-metric-label">本周期倍率折算总量</div>
+                <div class="vps-metric-val" style="color:var(--amber)">${fmtBytes(billed)}</div>
+                <div class="vps-metric-sub">${billed > used ? `倍率加扣 +${fmtBytes(billed - used)}` : '当前与实际一致 (1x)'}</div>
+              </div>
+              <div class="vps-metric">
+                <div class="vps-metric-label">本周期剩余流量</div>
+                <div class="vps-metric-val ${total > 0 && pct >= 90 ? 'err' : 'up'}">${total > 0 ? fmtBytes(remain) : '未设总量'}</div>
+                <div class="vps-metric-sub">${total > 0 ? `建议日均 ≤ ${fmtBytes(vps.recommendedDaily)}/天` : '点击右上角设置总量'}</div>
+              </div>
+              <div class="vps-metric">
+                <div class="vps-metric-label">预计可用时长</div>
+                <div class="vps-metric-val">${showEst >= 0 ? (showEst > 999 ? '999+ 天' : showEst.toFixed(1) + ' 天') : '-'}</div>
+                <div class="vps-metric-sub">周期日均 ${fmtBytes(vps.dailyAvgBytes)}/天${vps.recent7dAvgBytes > 0 ? ` · 近7日 ${fmtBytes(vps.recent7dAvgBytes)}/天` : ''}</div>
+              </div>
+            </div>
+            <div class="vps-forecast ${forecastCls}">${forecastHtml}</div>
+            ${formHtml}
+          </div>
+        `;
+      }
+
+      const toggleBtn = $('vpsToggleCfgBtn');
+      if (toggleBtn) {
+        toggleBtn.onclick = () => {
+          state.vpsConfigOpen = !state.vpsConfigOpen;
+          renderVpsCyclePanel(state.overview && state.overview.vpsCycle);
+        };
+      }
+      const cancelBtn = $('vpsCfgCancel');
+      if (cancelBtn) {
+        cancelBtn.onclick = () => {
+          state.vpsConfigOpen = false;
+          renderVpsCyclePanel(state.overview && state.overview.vpsCycle);
+        };
+      }
+      const form = $('vpsConfigForm');
+      if (form) {
+        form.onsubmit = async (ev) => {
+          ev.preventDefault();
+          const enabled = $('vpsCfgEnabled').checked;
+          const gbVal = parseFloat($('vpsCfgTotalGB').value || '0');
+          const totalBytes = Number.isFinite(gbVal) && gbVal >= 0 ? Math.round(gbVal * (1024 ** 3)) : 0;
+          const resetDay = Math.max(1, Math.min(31, parseInt($('vpsCfgResetDay').value || '1', 10) || 1));
+          const resetTz = $('vpsCfgResetTz').value || 'UTC';
+          const trafficDirection = $('vpsCfgDir').value || 'both';
+          try {
+            const res = await apiFetch('./api/vps-quota', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled, totalBytes, resetDay, resetTz, trafficDirection }),
+            });
+            if (state.overview) state.overview.vpsCycle = res;
+            state.vpsConfigOpen = false;
+            showToast('服务器周期流量设置已保存');
+            renderAll();
+          } catch (err) {
+            showToast('保存失败: ' + err.message);
+          }
+        };
+      }
     }
 
     function renderActiveIpPanel(activeIpList, windowSec) {
@@ -1219,14 +1544,91 @@
       }
     }
 
+    function getFullTrendSeries() {
+      const d = state.overview;
+      return (d && Array.isArray(d.dailySeries)) ? d.dailySeries : [];
+    }
+
+    function clampTrendWindow(startIdx, endIdx, totalLen) {
+      if (totalLen <= 0) return [0, -1];
+      let s = Math.max(0, Math.min(totalLen - 1, Math.round(startIdx)));
+      let e = Math.max(0, Math.min(totalLen - 1, Math.round(endIdx)));
+      if (s > e) { const t = s; s = e; e = t; }
+      return [s, e];
+    }
+
+    function applyTrendPreset(preset, redraw = true) {
+      state.trendPreset = preset;
+      document.querySelectorAll('#trendPresetPills [data-trend]').forEach(b => {
+        b.classList.toggle('active', b.dataset.trend === preset);
+      });
+      const full = getFullTrendSeries();
+      const n = full.length;
+      if (!n) {
+        state.trendStartIdx = 0;
+        state.trendEndIdx = -1;
+      } else if (preset === 'all') {
+        state.trendStartIdx = 0;
+        state.trendEndIdx = n - 1;
+      } else if (preset === 'month') {
+        const refDate = (state.overview && state.overview.date) || full[n - 1].date;
+        const ym = refDate.slice(0, 7);
+        const firstIdx = full.findIndex(r => r.date >= ym + '-01');
+        state.trendStartIdx = firstIdx >= 0 ? firstIdx : Math.max(0, n - 30);
+        state.trendEndIdx = n - 1;
+      } else if (preset === 'cycle' && state.overview && state.overview.vpsCycle && state.overview.vpsCycle.cycleStartDate) {
+        const cStart = state.overview.vpsCycle.cycleStartDate;
+        const firstIdx = full.findIndex(r => r.date >= cStart);
+        state.trendStartIdx = firstIdx >= 0 ? firstIdx : Math.max(0, n - 30);
+        state.trendEndIdx = n - 1;
+      } else {
+        const days = Number(preset) || 30;
+        state.trendStartIdx = Math.max(0, n - days);
+        state.trendEndIdx = n - 1;
+      }
+      syncTrendDateInputs();
+      if (redraw) {
+        drawTrendChart();
+        drawTrendZoomBar();
+      }
+    }
+
+    function syncTrendDateInputs() {
+      const full = getFullTrendSeries();
+      const sEl = $('trendStartInput');
+      const eEl = $('trendEndInput');
+      if (!sEl || !eEl || !full.length) return;
+      const [s, e] = clampTrendWindow(state.trendStartIdx, state.trendEndIdx, full.length);
+      state.trendStartIdx = s;
+      state.trendEndIdx = e;
+      sEl.min = full[0].date;
+      sEl.max = full[full.length - 1].date;
+      eEl.min = full[0].date;
+      eEl.max = full[full.length - 1].date;
+      if (full[s]) sEl.value = full[s].date;
+      if (full[e]) eEl.value = full[e].date;
+    }
+
+    function getVisibleTrendSlice() {
+      const full = getFullTrendSeries();
+      if (!full.length) return { full, slice: [], s: 0, e: -1 };
+      if (state.trendStartIdx < 0 || state.trendEndIdx < 0 || state.trendEndIdx >= full.length) {
+        applyTrendPreset(state.trendPreset || '30', false);
+      }
+      const [s, e] = clampTrendWindow(state.trendStartIdx, state.trendEndIdx, full.length);
+      state.trendStartIdx = s;
+      state.trendEndIdx = e;
+      return { full, slice: full.slice(s, e + 1), s, e };
+    }
+
     function drawTrendChart() {
       const canvas = $('trendCanvas');
-      const d = state.overview;
-      const series = (d && Array.isArray(d.dailySeries)) ? d.dailySeries : [];
+      if (!canvas) return;
+      const { full, slice: series } = getVisibleTrendSlice();
       const rect = canvas.parentElement.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const w = Math.max(300, Math.floor(rect.width));
-      const h = 150;
+      const h = 200;
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       const ctx = canvas.getContext('2d');
@@ -1237,71 +1639,220 @@
       const borderColor = getComputedStyle(document.documentElement).getPropertyValue('--border').trim() || '#24324d';
       const upColor = getComputedStyle(document.documentElement).getPropertyValue('--green').trim() || '#34d399';
       const downColor = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#38bdf8';
+      const billedColor = getComputedStyle(document.documentElement).getPropertyValue('--amber').trim() || '#fbbf24';
+
+      // Update range summary bar
+      const sumEl = $('trendRangeSummary');
+      if (sumEl) {
+        if (!series.length) {
+          sumEl.innerHTML = '<span class="muted">暂无每日流量记录</span>';
+        } else {
+          let sumUp = 0, sumDown = 0, sumBUp = 0, sumBDown = 0;
+          series.forEach(r => {
+            const u = Number(r.up || 0), dn = Number(r.down || 0);
+            const bu = Math.max(u, Number(r.billedUp || 0)), bd = Math.max(dn, Number(r.billedDown || 0));
+            sumUp += u; sumDown += dn; sumBUp += bu; sumBDown += bd;
+          });
+          const sumReal = sumUp + sumDown;
+          const sumBilled = sumBUp + sumBDown;
+          const sumExtra = Math.max(0, sumBilled - sumReal);
+          sumEl.innerHTML = `
+            <span class="trend-summary-item">
+              <span class="muted">区间:</span>
+              <strong class="mono">${esc(series[0].date)} ~ ${esc(series[series.length - 1].date)}</strong>
+              <span class="badge muted">${series.length} 天 / 共 ${full.length} 天</span>
+            </span>
+            <span class="trend-summary-item">
+              <span class="trend-legend-dot" style="background:${downColor}"></span>
+              <span class="muted">实际消耗:</span>
+              <strong class="mono">${fmtBytes(sumReal)}</strong>
+              <span class="mono" style="font-size:11.5px">(<span class="up">↑ ${fmtBytes(sumUp)}</span> · <span class="down">↓ ${fmtBytes(sumDown)}</span>)</span>
+            </span>
+            <span class="trend-summary-item">
+              <span class="trend-legend-dot" style="background:${billedColor}"></span>
+              <span class="muted">倍率折算:</span>
+              <strong class="mono" style="color:var(--amber)">${fmtBytes(sumBilled)}</strong>
+              ${sumExtra > 0 ? `<span class="mono" style="font-size:11.5px;color:var(--amber)">(+加扣 ${fmtBytes(sumExtra)})</span>` : `<span class="muted" style="font-size:11.5px">(无额外加扣)</span>`}
+            </span>
+          `;
+        }
+      }
 
       if (!series.length) {
         ctx.fillStyle = mutedColor;
         ctx.font = '13px sans-serif';
-        ctx.fillText('暂无每日趋势数据', 12, 75);
+        ctx.fillText('暂无每日趋势数据', 12, 95);
         trendBarsCache = [];
         return;
       }
 
-      const padL = 54, padR = 12, padT = 12, padB = 24;
+      const padL = 58, padR = 14, padT = 14, padB = 26;
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
-      const maxVal = Math.max(1024, ...series.map(s => (s.up || 0) + (s.down || 0)));
+      const showReal = state.trendShowReal;
+      const showBilled = state.trendShowBilled;
+
+      let maxVal = 1024;
+      series.forEach(s => {
+        const realTot = (s.up || 0) + (s.down || 0);
+        const billedTot = Math.max(s.up || 0, s.billedUp || 0) + Math.max(s.down || 0, s.billedDown || 0);
+        if (showReal && realTot > maxVal) maxVal = realTot;
+        if (showBilled && billedTot > maxVal) maxVal = billedTot;
+      });
+      if (!showReal && !showBilled) maxVal = 1024;
 
       // Grid lines
       ctx.strokeStyle = borderColor;
       ctx.lineWidth = 1;
       ctx.fillStyle = mutedColor;
       ctx.font = '11px monospace';
-      for (let i = 0; i <= 2; i++) {
-        const y = padT + (plotH * i) / 2;
+      for (let i = 0; i <= 3; i++) {
+        const y = padT + (plotH * i) / 3;
         ctx.beginPath();
         ctx.moveTo(padL, y);
         ctx.lineTo(w - padR, y);
         ctx.stroke();
-        const label = fmtBytes(maxVal * (1 - i / 2));
+        const label = fmtBytes(maxVal * (1 - i / 3));
         ctx.fillText(label, 4, y + 4);
       }
 
       const step = plotW / series.length;
-      const barW = Math.max(4, Math.min(26, step * 0.62));
+      const barW = Math.max(2, Math.min(28, step * 0.64));
+      const yBase = padT + plotH;
       trendBarsCache = [];
 
+      const billedPoints = [];
       series.forEach((item, idx) => {
-        const x = padL + idx * step + (step - barW) / 2;
-        const tot = (item.up || 0) + (item.down || 0);
-        const totH = (tot / maxVal) * plotH;
-        const downH = tot > 0 ? ((item.down || 0) / tot) * totH : 0;
-        const upH = Math.max(0, totH - downH);
-        const yBase = padT + plotH;
+        const cx = padL + idx * step + step / 2;
+        const x = cx - barW / 2;
+        const u = item.up || 0;
+        const dn = item.down || 0;
+        const realTot = u + dn;
+        const bUp = Math.max(u, item.billedUp || 0);
+        const bDown = Math.max(dn, item.billedDown || 0);
+        const billedTot = bUp + bDown;
 
         if (item.date === state.date) {
-          ctx.fillStyle = 'rgba(251, 191, 36, 0.16)';
-          ctx.fillRect(x - 2, padT, barW + 4, plotH);
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+          ctx.fillRect(padL + idx * step, padT, step, plotH);
         }
 
-        if (downH > 0) {
-          ctx.fillStyle = downColor;
-          ctx.fillRect(x, yBase - downH, barW, downH);
+        if (showReal) {
+          const totH = (realTot / maxVal) * plotH;
+          const downH = realTot > 0 ? (dn / realTot) * totH : 0;
+          const upH = Math.max(0, totH - downH);
+          if (downH > 0) {
+            ctx.fillStyle = downColor;
+            ctx.fillRect(x, yBase - downH, barW, downH);
+          }
+          if (upH > 0) {
+            ctx.fillStyle = upColor;
+            ctx.fillRect(x, yBase - downH - upH, barW, upH);
+          }
+        } else if (showBilled) {
+          const bH = (billedTot / maxVal) * plotH;
+          if (bH > 0) {
+            ctx.fillStyle = 'rgba(251, 191, 36, 0.68)';
+            ctx.fillRect(x, yBase - bH, barW, bH);
+          }
         }
-        if (upH > 0) {
-          ctx.fillStyle = upColor;
-          ctx.fillRect(x, yBase - downH - upH, barW, upH);
-        }
+
+        billedPoints.push({ x: cx, y: yBase - (billedTot / maxVal) * plotH, billedTot, realTot });
 
         // Sparse x labels
-        const stride = series.length > 20 ? 5 : 3;
+        const maxLabels = Math.max(4, Math.floor(plotW / 68));
+        const stride = Math.max(1, Math.ceil(series.length / maxLabels));
         if (idx === 0 || idx === series.length - 1 || idx % stride === 0) {
           ctx.fillStyle = mutedColor;
           ctx.font = '10px monospace';
-          ctx.fillText(item.date.slice(5), Math.max(padL, x - 10), h - 6);
+          const lbl = series.length > 120 ? item.date.slice(2, 10) : item.date.slice(5);
+          const lx = Math.min(w - padR - 40, Math.max(padL, cx - 14));
+          ctx.fillText(lbl, lx, h - 6);
         }
 
         trendBarsCache.push({ x: padL + idx * step, w: step, item });
       });
+
+      // Overlay Billed series as amber line + subtle highlight when showReal is also on
+      if (showBilled && billedPoints.length) {
+        ctx.save();
+        ctx.strokeStyle = billedColor;
+        ctx.lineWidth = series.length > 90 ? 1.5 : 2;
+        ctx.beginPath();
+        billedPoints.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        });
+        ctx.stroke();
+
+        if (series.length <= 60) {
+          ctx.fillStyle = billedColor;
+          billedPoints.forEach(pt => {
+            if (pt.billedTot > 0) {
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, pt.billedTot > pt.realTot ? 3.2 : 2.2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          });
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawTrendZoomBar() {
+      const canvas = $('trendZoomCanvas');
+      if (!canvas) return;
+      const { full, s, e } = getVisibleTrendSlice();
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(260, Math.floor(rect.width));
+      const h = 38;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 6, padR = 6, padT = 5, padB = 5;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      if (!full.length) {
+        trendZoomRect = { padL, plotW, x1: padL, x2: padL + plotW };
+        return;
+      }
+
+      const maxVal = Math.max(1024, ...full.map(r => Math.max((r.up || 0) + (r.down || 0), (r.billedUp || 0) + (r.billedDown || 0))));
+      const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#38bdf8';
+
+      // Mini sparkline
+      ctx.beginPath();
+      full.forEach((r, idx) => {
+        const x = padL + (full.length === 1 ? plotW / 2 : (idx / (full.length - 1)) * plotW);
+        const tot = Math.max((r.up || 0) + (r.down || 0), (r.billedUp || 0) + (r.billedDown || 0));
+        const y = padT + plotH - (tot / maxVal) * plotH;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = 'rgba(148,163,184,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // Selection window
+      const n = full.length;
+      const x1 = padL + (s / n) * plotW;
+      const x2 = padL + ((e + 1) / n) * plotW;
+      trendZoomRect = { padL, plotW, x1, x2 };
+
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.fillRect(x1, 1, Math.max(4, x2 - x1), h - 2);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x1, 1, Math.max(4, x2 - x1), h - 2);
+
+      // Left & right handles
+      ctx.fillStyle = accent;
+      ctx.fillRect(x1 - 2, 6, 4, h - 12);
+      ctx.fillRect(x2 - 2, 6, 4, h - 12);
     }
 
     function filteredClients() {
@@ -1389,15 +1940,15 @@
     function dailyLimitBlock(c) {
       const today = (c.todayUp || 0) + (c.todayDown || 0);
       const billed = Math.max(today, (c.todayBilledUp || 0) + (c.todayBilledDown || 0));
+      const extra = Math.max(0, billed - today);
       const linked = !state.overview || state.overview.dailyQuotaIncludeMultiplier !== false;
       const quotaUsed = linked ? billed : today;
       const lim = Number(c.dailyLimitBytes || 0);
       const srcLabel = c.dailyLimitSource === 'client' ? '单独' : c.dailyLimitSource === 'group' ? '组' : c.dailyLimitSource === 'default' ? '默认' : '';
       if (!lim || lim <= 0) {
         return `
-          <div><strong>${fmtBytes(today)}</strong></div>
-          <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span></div>
-          ${linked && billed > today ? `<div class="client-sub muted">折算日用量: ${fmtBytes(billed)}</div>` : ''}
+          <div><strong>${fmtBytes(today)}</strong>${extra > 0 ? ` <span style="font-size:11.5px;color:var(--amber)">/ 倍率 ${fmtBytes(billed)}</span>` : ''}</div>
+          <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span>${extra > 0 ? ` · <span style="color:var(--amber)">+${fmtBytes(extra)}</span>` : ''}</div>
           ${c.dailyLimitSource === 'client' ? '<div class="client-sub"><span class="badge muted">日限: 不限(单独)</span></div>' : ''}
         `;
       }
@@ -1406,7 +1957,7 @@
       return `
         <div><strong>${fmtBytes(quotaUsed)}</strong> <span class="muted">/ ${fmtBytes(lim)} (${pct}%)</span>${srcLabel ? ` <span class="badge muted" style="font-size:10.5px">${srcLabel}</span>` : ''}</div>
         <div class="quota-bar"><div class="quota-fill ${cls}" style="width:${pct}%"></div></div>
-        <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span>${linked && billed > today ? ` · 真实 ${fmtBytes(today)}` : ''}</div>
+        <div class="client-sub"><span class="up">↑ ${fmtBytes(c.todayUp)}</span> · <span class="down">↓ ${fmtBytes(c.todayDown)}</span> · 真实 ${fmtBytes(today)}${extra > 0 ? ` · <span style="color:var(--amber)">倍率 ${fmtBytes(billed)}</span>` : ''}</div>
       `;
     }
 
@@ -1454,6 +2005,7 @@
 
       $('clientMobileCards').innerHTML = list.map(c => {
         const today = (c.todayUp || 0) + (c.todayDown || 0);
+        const todayBilled = Math.max(today, (c.todayBilledUp || 0) + (c.todayBilledDown || 0));
         const lim = Number(c.dailyLimitBytes || 0);
         return `
           <div class="m-card" data-email="${esc(c.email)}">
@@ -1468,8 +2020,8 @@
             </div>
             ${c.comment ? `<div class="client-sub">${esc(c.comment)}</div>` : ''}
             <div class="m-card-grid">
-              <div><span class="muted">今日:</span> <strong class="mono">${fmtBytes(today)}</strong>${lim > 0 ? ` <span class="muted mono">/ ${fmtBytes(lim)}</span>` : ''}</div>
-              <div><span class="muted">面板/实际:</span> <span class="mono">${fmtBytes((c.currentUp || 0) + (c.currentDown || 0))} / ${fmtBytes((c.cycleRealUp || 0) + (c.cycleRealDown || 0))}</span></div>
+              <div><span class="muted">今日实际/倍率:</span> <strong class="mono">${fmtBytes(today)}</strong>${todayBilled > today ? ` <span class="mono" style="color:var(--amber)">/ ${fmtBytes(todayBilled)}</span>` : ''}${lim > 0 ? ` <span class="muted mono">(限 ${fmtBytes(lim)})</span>` : ''}</div>
+              <div><span class="muted">周期面板/实际:</span> <span class="mono">${fmtBytes((c.currentUp || 0) + (c.currentDown || 0))} / ${fmtBytes((c.cycleRealUp || 0) + (c.cycleRealDown || 0))}</span></div>
               <div><span class="muted">到期:</span> ${fmtExpiry(c.expiryTime)}</div>
               <div><span class="muted">在线:</span> <span class="mono">${fmtTime(c.lastOnline)}</span></div>
             </div>
@@ -1485,6 +2037,7 @@
 
     async function openDrawer(email, initialTab = 'traffic') {
       state.drawerEmail = email;
+      state.expandedDomain = '';
       state.drawerTab = initialTab;
       state.drawerSpeedDate = state.date || (state.overview && state.overview.date) || '';
       $('drawerBackdrop').classList.add('open');
@@ -1597,17 +2150,28 @@
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>日期</th><th>上传</th><th>下载</th><th>合计</th><th>峰值 ↑ / ↓</th></tr></thead>
+              <thead><tr><th>日期</th><th>实际上传</th><th>实际下载</th><th>实际合计</th><th>倍率折算</th><th>峰值 ↑ / ↓</th></tr></thead>
               <tbody>
-                ${daily.length ? daily.map(r => `
+                ${daily.length ? daily.map(r => {
+                  const realTot = (r.up || 0) + (r.down || 0);
+                  const bUp = Math.max(r.up || 0, r.billedUp || 0);
+                  const bDown = Math.max(r.down || 0, r.billedDown || 0);
+                  const bTot = bUp + bDown;
+                  const bExtra = Math.max(0, bTot - realTot);
+                  return `
                   <tr class="clickable ${r.date === selDate ? 'active-day-row' : ''}" data-speed-date="${esc(r.date)}" title="点击查看 ${esc(r.date)} 的 24h 速率曲线">
                     <td class="mono">${esc(r.date)}</td>
                     <td class="mono up">${fmtBytes(r.up)}</td>
                     <td class="mono down">${fmtBytes(r.down)}</td>
-                    <td class="mono"><strong>${fmtBytes((r.up || 0) + (r.down || 0))}</strong></td>
+                    <td class="mono"><strong>${fmtBytes(realTot)}</strong></td>
+                    <td class="mono">
+                      <strong style="${bExtra > 0 ? 'color:var(--amber)' : ''}">${fmtBytes(bTot)}</strong>
+                      ${bExtra > 0 ? `<div class="client-sub" style="color:var(--amber)">+${fmtBytes(bExtra)} (↑${fmtBytes(bUp)} / ↓${fmtBytes(bDown)})</div>` : ''}
+                    </td>
                     <td class="mono muted" style="font-size:11.5px">${(r.peakUpBps || r.peakDownBps) ? `<span class="up">↑${fmtSpeed(r.peakUpBps)}</span> · <span class="down">↓${fmtSpeed(r.peakDownBps)}</span>` : '-'}</td>
                   </tr>
-                `).join('') : '<tr><td colspan="5" class="muted">暂无每日数据</td></tr>'}
+                `;
+                }).join('') : '<tr><td colspan="6" class="muted">暂无每日数据</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -1642,8 +2206,14 @@
           tr.onclick = () => switchSpeedDate(tr.dataset.speedDate);
         });
         $('exportDailyCsv').onclick = () => {
-          exportCSV(`${detail.email}-daily.csv`, ['日期', '上传(Bytes)', '下载(Bytes)', '合计(Bytes)', '峰值上传(bps)', '峰值下载(bps)'],
-            daily.map(r => [r.date, r.up, r.down, (r.up || 0) + (r.down || 0), Math.round(r.peakUpBps || 0), Math.round(r.peakDownBps || 0)]));
+          exportCSV(`${detail.email}-daily.csv`, ['日期', '实际上传(Bytes)', '实际下载(Bytes)', '实际合计(Bytes)', '倍率上传(Bytes)', '倍率下载(Bytes)', '倍率合计(Bytes)', '倍率加扣(Bytes)', '峰值上传(bps)', '峰值下载(bps)'],
+            daily.map(r => {
+              const realTot = (r.up || 0) + (r.down || 0);
+              const bUp = Math.max(r.up || 0, r.billedUp || 0);
+              const bDown = Math.max(r.down || 0, r.billedDown || 0);
+              const bTot = bUp + bDown;
+              return [r.date, r.up, r.down, realTot, bUp, bDown, bTot, Math.max(0, bTot - realTot), Math.round(r.peakUpBps || 0), Math.round(r.peakDownBps || 0)];
+            }));
         };
         await loadAndDrawSpeed();
         return;
@@ -2121,6 +2691,7 @@
             const tagHtml = renderTagBadges(r.tags, r.proto);
             const firstShort = fmtTime(r.firstSeen).slice(5, 16);
             const lastShort = fmtTime(r.lastSeen).slice(5, 19);
+            const isOpen = state.expandedDomain === r.domain;
             return `
               <div class="dom-row">
                 <div class="dom-row-top">
@@ -2128,29 +2699,128 @@
                   <div class="dom-right">
                     <span class="badge ${outCls}">${esc(r.outbound || '-')}</span>
                     <span class="mono" style="font-size:12.5px;font-weight:700">${r.hits} 次</span>
+                    <button class="sm ${isOpen ? 'primary' : ''}" data-dom-hm="${esc(r.domain)}" title="查看该域名的使用时间范围与热力图">📊 热力图</button>
                   </div>
                 </div>
                 <div class="dom-row-meta">
                   <div class="dom-tags-wrap">
                     <div class="hit-bar" title="访问占比 ${pct}%"><div class="hit-bar-fill" style="width:${pct}%"></div></div>
-                    ${tagHtml || '<span class="muted" style="font-size:11px">未分类</span>'}
+                    ${tagHtml || '<span class="badge muted" style="font-size:10.5px">未分类</span>'}
                   </div>
                   <div class="dom-times" title="首次 ${fmtTime(r.firstSeen)} / 最近 ${fmtTime(r.lastSeen)}">首 ${firstShort} · 近 ${lastShort}</div>
                 </div>
+                ${isOpen ? `<div class="dom-heatmap-box" data-dom-hm-box="${esc(r.domain)}"><span class="muted">加载热力图数据...</span></div>` : ''}
               </div>
             `;
           }).join('')}
         </div>
       ` : '<div class="muted" style="text-align:center;padding:20px;border:1px dashed var(--border);border-radius:10px">暂无域名访问记录</div>';
 
+      $('domTableContainer').querySelectorAll('[data-dom-hm]').forEach(btn => {
+        btn.onclick = async () => {
+          const dom = btn.dataset.domHm;
+          state.expandedDomain = (state.expandedDomain === dom) ? '' : dom;
+          await loadDomainsTable();
+        };
+      });
+
+      if (state.expandedDomain) {
+        const box = $('domTableContainer').querySelector(`[data-dom-hm-box="${CSS.escape(state.expandedDomain)}"]`);
+        if (box) {
+          loadAndRenderDomainHeatmap(state.drawerEmail, state.expandedDomain, box);
+        }
+      }
+
       const expBtn = $('exportDomCsv');
       if (expBtn) {
         expBtn.onclick = () => {
           exportCSV(`${state.drawerEmail}-domains-${res.date}.csv`,
             ['目标', '协议', '标签', '出站', '访问次数', '首次', '最近'],
-            rows.map(r => [r.domain, r.proto || '', (r.tags || []).join('|'), r.outbound, r.hits, r.firstSeen, r.lastSeen]));
+            rows.map(r => [r.domain, r.proto || '', (r.tags && r.tags.length ? r.tags.join('|') : 'unclassified'), r.outbound, r.hits, r.firstSeen, r.lastSeen]));
         };
       }
+    }
+
+    async function loadAndRenderDomainHeatmap(email, domain, box) {
+      const cacheKey = `${email}\0${domain}`;
+      try {
+        let stats = domainStatsCache[cacheKey];
+        if (!stats || (Date.now() - (stats._fetchedAt || 0)) > 15000) {
+          const qs = new URLSearchParams({ email, domain });
+          stats = await apiFetch('./api/client/domain/stats?' + qs.toString());
+          stats._fetchedAt = Date.now();
+          domainStatsCache[cacheKey] = stats;
+        }
+        renderDomainHeatmapBox(stats, box);
+      } catch (err) {
+        box.innerHTML = `<span style="color:var(--red)">加载失败: ${esc(err.message)}</span>`;
+      }
+    }
+
+    function renderDomainHeatmapBox(stats, box) {
+      const hourly = Array.isArray(stats.hourlyTotals) ? stats.hourlyTotals : new Array(24).fill(0);
+      const wdHourly = Array.isArray(stats.weekdayHourly) ? stats.weekdayHourly : [];
+      const daily = Array.isArray(stats.daily) ? stats.daily : [];
+
+      const maxH = Math.max(1, ...hourly);
+      let peakHour = -1, peakVal = 0;
+      hourly.forEach((v, h) => { if (v > peakVal) { peakVal = v; peakHour = h; } });
+      const activeHours = hourly.map((v, h) => v > 0 ? h : -1).filter(h => h >= 0);
+      const activeSpan = activeHours.length
+        ? `${String(activeHours[0]).padStart(2, '0')}:00 ~ ${String(activeHours[activeHours.length - 1]).padStart(2, '0')}:59`
+        : '暂无分时段数据';
+
+      const wdNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+      let maxWd = 1;
+      wdHourly.forEach(row => { if (Array.isArray(row)) row.forEach(v => { if (v > maxWd) maxWd = v; }); });
+
+      const maxDaily = Math.max(1, ...daily.map(d => Number(d.hits || 0)));
+      const heatBg = (val, max) => {
+        if (!val || val <= 0) return 'var(--card-2)';
+        const ratio = Math.min(1, val / max);
+        const alpha = 0.22 + ratio * 0.78;
+        return `rgba(56, 189, 248, ${alpha.toFixed(2)})`;
+      };
+
+      box.innerHTML = `
+        <div class="dom-hm-summary">
+          <span><span class="muted">累计访问:</span> <strong class="mono">${stats.totalHits || 0} 次</strong></span>
+          <span><span class="muted">活跃天数:</span> <strong class="mono">${stats.activeDays || 0} 天</strong></span>
+          <span><span class="muted">历史时间范围:</span> <strong class="mono">${fmtTime(stats.firstSeen).slice(0, 16)} ~ ${fmtTime(stats.lastSeen).slice(0, 16)}</strong></span>
+          ${stats.hasHourlyData ? `<span><span class="muted">活跃时段:</span> <strong class="mono">${activeSpan}</strong>${peakHour >= 0 ? `（峰值 ${String(peakHour).padStart(2, '0')}:00 · ${peakVal} 次）` : ''}</span>` : '<span class="muted">提示：24小时分时段热力图仅统计升级后新采集的日志，历史老数据可在下方查看按天热力图</span>'}
+        </div>
+
+        ${stats.hasHourlyData ? `
+          <div class="dom-hm-title">24 小时访问分布 (00:00 – 23:00)</div>
+          <div class="dom-hm-24">
+            ${hourly.map((v, h) => {
+              const pct = v > 0 ? Math.max(10, Math.round((v / maxH) * 100)) : 4;
+              const op = v > 0 ? (0.35 + (v / maxH) * 0.65).toFixed(2) : '0.12';
+              return `<div class="dom-hm-24-bar" style="height:${pct}%;opacity:${op}" title="${String(h).padStart(2, '0')}:00 - ${String(h).padStart(2, '0')}:59 · ${v} 次"></div>`;
+            }).join('')}
+          </div>
+          <div class="dom-hm-24-labels">
+            ${Array.from({ length: 24 }, (_, h) => `<span>${h % 3 === 0 ? String(h).padStart(2, '0') : ''}</span>`).join('')}
+          </div>
+
+          <div class="dom-hm-title">星期 × 小时习惯热力图 (周一至周日 × 00–23 时)</div>
+          <div class="dom-hm-grid">
+            ${wdNames.map((lbl, wi) => {
+              const row = Array.isArray(wdHourly[wi]) ? wdHourly[wi] : new Array(24).fill(0);
+              return `<span class="dom-hm-daylbl">${lbl}</span>` +
+                row.map((v, h) => `<div class="dom-hm-cell" style="background:${heatBg(v, maxWd)}" title="${lbl} ${String(h).padStart(2, '0')}:00 · ${v} 次"></div>`).join('');
+            }).join('')}
+          </div>
+        ` : ''}
+
+        <div class="dom-hm-title">按天访问热力图（共 ${daily.length} 个活跃日，悬停查看当天首/末次访问时间）</div>
+        <div class="dom-hm-cal">
+          ${daily.map(d => {
+            const span = `${fmtTime(d.firstSeen).slice(11, 16)} ~ ${fmtTime(d.lastSeen).slice(11, 16)}`;
+            return `<div class="dom-hm-cal-cell" style="background:${heatBg(d.hits, maxDaily)}" title="${esc(d.date)} · ${d.hits} 次（${span}）"></div>`;
+          }).join('')}
+        </div>
+      `;
     }
 
     async function runGlobalSearch() {
@@ -2242,13 +2912,47 @@
       showToast(state.autoRefresh ? '已开启每 15 秒前端自动刷新（切到后台自动暂停）' : '已关闭前端自动刷新，可随时点「↻ 刷新」');
     };
 
-    document.querySelectorAll('[data-trend]').forEach(btn => {
+    document.querySelectorAll('#trendPresetPills [data-trend]').forEach(btn => {
       btn.onclick = () => {
-        state.trendDays = Number(btn.dataset.trend) || 30;
-        document.querySelectorAll('[data-trend]').forEach(b => b.classList.toggle('active', b === btn));
-        loadOverview();
+        applyTrendPreset(btn.dataset.trend, true);
       };
     });
+
+    $('trendApplyDateBtn').onclick = () => {
+      const full = getFullTrendSeries();
+      if (!full.length) return;
+      const startVal = $('trendStartInput').value;
+      const endVal = $('trendEndInput').value;
+      let sIdx = 0, eIdx = full.length - 1;
+      if (startVal) {
+        const idx = full.findIndex(r => r.date >= startVal);
+        sIdx = idx >= 0 ? idx : full.length - 1;
+      }
+      if (endVal) {
+        let idx = -1;
+        for (let i = full.length - 1; i >= 0; i--) {
+          if (full[i].date <= endVal) { idx = i; break; }
+        }
+        eIdx = idx >= 0 ? idx : 0;
+      }
+      const [s, e] = clampTrendWindow(sIdx, eIdx, full.length);
+      state.trendPreset = 'custom';
+      state.trendStartIdx = s;
+      state.trendEndIdx = e;
+      document.querySelectorAll('#trendPresetPills [data-trend]').forEach(b => b.classList.remove('active'));
+      syncTrendDateInputs();
+      drawTrendChart();
+      drawTrendZoomBar();
+    };
+
+    $('trendToggleReal').onchange = (e) => {
+      state.trendShowReal = e.target.checked;
+      drawTrendChart();
+    };
+    $('trendToggleBilled').onchange = (e) => {
+      state.trendShowBilled = e.target.checked;
+      drawTrendChart();
+    };
 
     document.querySelectorAll('#quickFilterPills .pill').forEach(btn => {
       btn.onclick = () => {
@@ -2290,20 +2994,158 @@
       $('globalSearchClear').style.display = 'none';
     };
 
+    let trendPanDragged = false;
+    $('trendCanvas').onwheel = (ev) => {
+      const full = getFullTrendSeries();
+      if (full.length <= 2) return;
+      ev.preventDefault();
+      const [s, e] = clampTrendWindow(state.trendStartIdx, state.trendEndIdx, full.length);
+      const span = e - s + 1;
+      const r = $('trendCanvas').getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (ev.clientX - r.left - 58) / Math.max(1, r.width - 72)));
+      const anchor = s + ratio * span;
+      const factor = ev.deltaY > 0 ? 1.25 : 0.8;
+      const nextSpan = Math.max(3, Math.min(full.length, Math.round(span * factor)));
+      let ns = Math.round(anchor - ratio * nextSpan);
+      let ne = ns + nextSpan - 1;
+      if (ns < 0) { ne -= ns; ns = 0; }
+      if (ne >= full.length) { ns -= (ne - (full.length - 1)); ne = full.length - 1; }
+      const [cs, ce] = clampTrendWindow(ns, ne, full.length);
+      state.trendPreset = 'custom';
+      state.trendStartIdx = cs;
+      state.trendEndIdx = ce;
+      document.querySelectorAll('#trendPresetPills [data-trend]').forEach(b => b.classList.remove('active'));
+      syncTrendDateInputs();
+      drawTrendChart();
+      drawTrendZoomBar();
+    };
+
+    $('trendCanvas').onmousedown = (ev) => {
+      const full = getFullTrendSeries();
+      if (full.length <= 1) return;
+      trendPanDragged = false;
+      trendDragState = {
+        mode: 'pan',
+        startX: ev.clientX,
+        origS: state.trendStartIdx,
+        origE: state.trendEndIdx,
+        width: Math.max(1, $('trendCanvas').getBoundingClientRect().width - 72),
+      };
+      $('trendCanvas').classList.add('dragging');
+    };
+
+    $('trendZoomCanvas').onmousedown = (ev) => {
+      const full = getFullTrendSeries();
+      if (full.length <= 1) return;
+      const r = $('trendZoomCanvas').getBoundingClientRect();
+      const mx = ev.clientX - r.left;
+      let mode = 'zoom-move';
+      if (Math.abs(mx - trendZoomRect.x1) <= 8) mode = 'zoom-left';
+      else if (Math.abs(mx - trendZoomRect.x2) <= 8) mode = 'zoom-right';
+      else if (mx < trendZoomRect.x1 || mx > trendZoomRect.x2) {
+        // Click outside window: center window there
+        const frac = Math.max(0, Math.min(1, (mx - trendZoomRect.padL) / Math.max(1, trendZoomRect.plotW)));
+        const span = Math.max(1, state.trendEndIdx - state.trendStartIdx + 1);
+        const center = Math.round(frac * (full.length - 1));
+        let ns = Math.max(0, center - Math.floor(span / 2));
+        let ne = Math.min(full.length - 1, ns + span - 1);
+        ns = Math.max(0, ne - span + 1);
+        state.trendPreset = 'custom';
+        state.trendStartIdx = ns;
+        state.trendEndIdx = ne;
+        document.querySelectorAll('#trendPresetPills [data-trend]').forEach(b => b.classList.remove('active'));
+        syncTrendDateInputs();
+        drawTrendChart();
+        drawTrendZoomBar();
+      }
+      trendDragState = {
+        mode,
+        startX: ev.clientX,
+        origS: state.trendStartIdx,
+        origE: state.trendEndIdx,
+        rectLeft: r.left,
+      };
+    };
+
+    window.addEventListener('mousemove', (ev) => {
+      if (!trendDragState) return;
+      const full = getFullTrendSeries();
+      if (!full.length) return;
+      const dx = ev.clientX - trendDragState.startX;
+      if (Math.abs(dx) > 3) trendPanDragged = true;
+      const span = Math.max(1, trendDragState.origE - trendDragState.origS + 1);
+
+      let ns = trendDragState.origS;
+      let ne = trendDragState.origE;
+      if (trendDragState.mode === 'pan') {
+        const shift = Math.round((-dx / trendDragState.width) * span);
+        ns = trendDragState.origS + shift;
+        ne = trendDragState.origE + shift;
+        if (ns < 0) { ne -= ns; ns = 0; }
+        if (ne >= full.length) { ns -= (ne - (full.length - 1)); ne = full.length - 1; }
+      } else if (trendDragState.mode === 'zoom-move') {
+        const shift = Math.round((dx / Math.max(1, trendZoomRect.plotW)) * full.length);
+        ns = trendDragState.origS + shift;
+        ne = trendDragState.origE + shift;
+        if (ns < 0) { ne -= ns; ns = 0; }
+        if (ne >= full.length) { ns -= (ne - (full.length - 1)); ne = full.length - 1; }
+      } else if (trendDragState.mode === 'zoom-left') {
+        const mx = ev.clientX - trendDragState.rectLeft;
+        const frac = Math.max(0, Math.min(1, (mx - trendZoomRect.padL) / Math.max(1, trendZoomRect.plotW)));
+        ns = Math.min(trendDragState.origE, Math.round(frac * (full.length - 1)));
+      } else if (trendDragState.mode === 'zoom-right') {
+        const mx = ev.clientX - trendDragState.rectLeft;
+        const frac = Math.max(0, Math.min(1, (mx - trendZoomRect.padL) / Math.max(1, trendZoomRect.plotW)));
+        ne = Math.max(trendDragState.origS, Math.round(frac * (full.length - 1)));
+      }
+      const [cs, ce] = clampTrendWindow(ns, ne, full.length);
+      if (cs !== state.trendStartIdx || ce !== state.trendEndIdx) {
+        state.trendPreset = 'custom';
+        state.trendStartIdx = cs;
+        state.trendEndIdx = ce;
+        document.querySelectorAll('#trendPresetPills [data-trend]').forEach(b => b.classList.remove('active'));
+        syncTrendDateInputs();
+        drawTrendChart();
+        drawTrendZoomBar();
+      }
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (trendDragState) {
+        trendDragState = null;
+        $('trendCanvas').classList.remove('dragging');
+      }
+    });
+
     $('trendCanvas').onmousemove = (ev) => {
+      if (trendDragState) { $('chartTooltip').style.display = 'none'; return; }
       const r = $('trendCanvas').getBoundingClientRect();
       const mx = ev.clientX - r.left;
       const hit = trendBarsCache.find(b => mx >= b.x && mx <= b.x + b.w);
       const tip = $('chartTooltip');
       if (!hit) { tip.style.display = 'none'; return; }
       const it = hit.item;
+      const realTot = (it.up || 0) + (it.down || 0);
+      const bUp = Math.max(it.up || 0, it.billedUp || 0);
+      const bDown = Math.max(it.down || 0, it.billedDown || 0);
+      const bTot = bUp + bDown;
+      const bExtra = Math.max(0, bTot - realTot);
       tip.style.display = 'block';
-      tip.style.left = (ev.clientX + 12) + 'px';
-      tip.style.top = (ev.clientY - 12) + 'px';
-      tip.innerHTML = `<div><strong>${esc(it.date)}</strong></div><div class="up">↑ ${fmtBytes(it.up)}</div><div class="down">↓ ${fmtBytes(it.down)}</div><div>合计: ${fmtBytes((it.up || 0) + (it.down || 0))}</div>`;
+      tip.style.left = Math.min(window.innerWidth - 230, ev.clientX + 12) + 'px';
+      tip.style.top = Math.max(8, ev.clientY - 12) + 'px';
+      tip.innerHTML = `
+        <div><strong>${esc(it.date)}</strong></div>
+        <div class="up">实际 ↑ ${fmtBytes(it.up)}</div>
+        <div class="down">实际 ↓ ${fmtBytes(it.down)}</div>
+        <div>实际合计: <strong>${fmtBytes(realTot)}</strong></div>
+        <div style="margin-top:3px;padding-top:3px;border-top:1px solid var(--border);color:var(--amber)">
+          倍率折算: <strong>${fmtBytes(bTot)}</strong>${bExtra > 0 ? ` (+${fmtBytes(bExtra)})` : ''}
+        </div>
+      `;
     };
     $('trendCanvas').onmouseleave = () => { $('chartTooltip').style.display = 'none'; };
     $('trendCanvas').onclick = (ev) => {
+      if (trendPanDragged) { trendPanDragged = false; return; }
       const r = $('trendCanvas').getBoundingClientRect();
       const mx = ev.clientX - r.left;
       const hit = trendBarsCache.find(b => mx >= b.x && mx <= b.x + b.w);
@@ -4132,7 +4974,7 @@ sub_filter_once on;`;
     };
 
     window.addEventListener('resize', () => {
-      if (state.overview) drawTrendChart();
+      if (state.overview) { drawTrendChart(); drawTrendZoomBar(); }
       if (state.drawerEmail && state.drawerTab === 'traffic' && speedPointsCache.length) {
         drawSpeedChart(speedPointsCache);
       }
